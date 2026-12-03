@@ -343,3 +343,16 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .about-facts{list-style:none;margin:14px 0 6px;padding:0;display:grid;gap:9px;text-align:left;width:100%;color:var(--muted);font-size:14px}
 .about-facts li{display:flex;gap:10px;align-items:center}
 .about-facts .i{color:var(--accent);width:17px;height:17px}
+
+/* ---------- 2.0 core ---------- */
+.toast.has-action{pointer-events:auto;padding:7px 8px 7px 16px}
+.toast.info .i{color:#9ec5ff}
+.toast-action{border:0;background:#ffffff1f;color:#fff;font:inherit;font-weight:700;font-size:13px;padding:6px 12px;border-radius:8px;margin-left:4px;cursor:pointer}
+.toast-action:hover{background:#ffffff33}
+.toast-action:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.locking #app{visibility:hidden}
+/* panel slots that features fill in; empty ones take no space */
+.panel-notice:empty,.tplchips:empty,.cardinfo:empty,.cardfields:empty,.cardopts:empty,.draftchip:empty{display:none}
+.attachment-image.missing .image-open{background:var(--surface-2);min-height:64px}
+.attachment-image.missing .image-open::after{content:"File missing";color:var(--muted);font-size:13px}
+.lightbox-missing{color:#fff;opacity:.8}

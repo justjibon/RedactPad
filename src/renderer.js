@@ -1,4 +1,4 @@
-/* RedactPad v1.2 renderer */
+/* RedactPad v1.3 renderer */
 const $ = s => document.querySelector(s);
 const MAC = /Mac/i.test(navigator.platform);
 const MOD = MAC ? "⌘" : "Ctrl";
@@ -27,11 +27,16 @@ function textOn(hex) {
   const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
   return (r * 299 + g * 587 + b * 114) / 1000 < 140 ? "#fff" : "#000";
 }
-const highlight = (text, q) => {
-  const safe = esc(text); if (!q) return safe;
-  const re = new RegExp("(" + esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig");
-  return safe.replace(re, "<mark>$1</mark>");
-};
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Case-insensitive literal matches as [start, end) ranges, found on the raw text (never on escaped HTML).
+function findRanges(text, q) {
+  const out = []; if (!q || !q.trim()) return out;
+  let re; try { re = new RegExp(escRe(q), "giu"); } catch { return out; }
+  for (let m; (m = re.exec(text));) { if (!m[0]) { re.lastIndex++; continue; } out.push([m.index, m.index + m[0].length]); }
+  return out;
+}
+const markRanges = (text, ranges) => { let html = "", at = 0; for (const [s, e] of ranges) { html += esc(text.slice(at, s)) + "<mark>" + esc(text.slice(s, e)) + "</mark>"; at = e; } return html + esc(text.slice(at)); };
+const highlight = (text, q) => { const t = String(text ?? ""); return markRanges(t, findRanges(t, q)); };
 
 const ICONS = {
   plus: "M12 5v14M5 12h14", x: "M18 6 6 18M6 6l12 12", check: "M20 6 9 17l-5-5",
@@ -51,7 +56,7 @@ const ICONS = {
   key: "M7.5 21a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3",
   shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
   folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
-  refresh: "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5", left: "M15 18l-6-6 6-6", right: "M9 18l6-6-6-6",
+  refresh: "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5", left: "M15 18l-6-6 6-6", right: "M9 18l6-6-6-6", up: "M18 15l-6-6-6 6", down: "M6 9l6 6 6-6",
   globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z",
   keyboard: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"
 };
@@ -254,7 +259,7 @@ function renderCards(animate = true) {
   });
 }
 function findCard(el) { const bd = data.boards.find(x => x.id === el.dataset.board); const c = bd?.cards.find(x => x.id === el.dataset.card); return { bd, c }; }
-function openFound(el, view) { const { bd, c } = findCard(el); if (!c) return; if (boardId !== bd.id) { boardId = bd.id; renderNav(); } openCard(c.id, view); }
+function openFound(el, view) { const { bd, c } = findCard(el); if (!c) return; if (boardId !== bd.id) { boardId = bd.id; renderNav(); } openCard(c.id, view, false, { find: search.trim() }); }
 function cardMenu(el, x, y) {
   const { bd, c } = findCard(el); if (!c) return;
   const others = data.boards.filter(b => b.id !== bd.id);
@@ -334,7 +339,7 @@ async function removeBoard(bd) {
 }
 
 /* ---------- card editor ---------- */
-function openCard(cardId, viewOnly = false, noAnim = false) {
+function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   const b = board();
   const found = cardId ? b.cards.find(c => c.id === cardId) : null;
   editing = found ? clone(found) : blank();
@@ -343,23 +348,27 @@ function openCard(cardId, viewOnly = false, noAnim = false) {
   const isDirty = () => !viewOnly && snapshot() !== original;
   const wrap = document.createElement("div"); wrap.className = "modal" + (noAnim ? " no-anim" : "");
   const swatches = COLORS.map(([n, c]) => `<button class="swatch ${editing.color?.toUpperCase() === c.toUpperCase() ? "selected" : ""}" title="${n}" aria-label="${n}" data-color="${c}" style="background:${c}"></button>`).join("");
-  wrap.innerHTML = `<section class="panel" role="dialog" aria-modal="true" aria-label="Card">
-    <header class="paneltop"><small><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i>${esc(b.name.toUpperCase())}　·　CARD</small>
+  wrap.innerHTML = `<section class="panel ${viewOnly ? "viewonly" : ""}" role="dialog" aria-modal="true" aria-label="Card">
+    <header class="paneltop"><small><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i><span class="panellabel">${esc(b.name.toUpperCase())}　·　CARD</span></small>
+      <div class="cardfind" id="cfwrap" role="search">${ico("search")}<input id="cfind" placeholder="Find in card…" aria-label="Find in this card" autocomplete="off" spellcheck="false"><kbd class="cf-key">${MOD} F</kbd><span class="cf-count" id="cfcount" aria-live="polite"></span><button class="icon-btn" id="cfprev" title="Previous match (Shift+Enter)" aria-label="Previous match">${ico("up")}</button><button class="icon-btn" id="cfnext" title="Next match (Enter)" aria-label="Next match">${ico("down")}</button><button class="icon-btn" id="cfclear" title="Clear (Esc)" aria-label="Clear search">${ico("x")}</button></div>
       <div class="paneltools"><span class="dirty hidden" id="dirty" title="Unsaved changes"></span>
         <button class="icon-btn ${editing.pinned ? "on" : ""}" id="pin" title="Pin to top" aria-label="Pin card">${ico("pin")}</button>
         <button class="icon-btn" id="copy" title="Copy text (clipboard clears after ${S().clipClear}s)" aria-label="Copy card text">${ico("copy")}</button>
         <button class="icon-btn" id="close" aria-label="Close">${ico("x")}</button></div></header>
     <div class="panelbody" id="pbody">
       <input class="title" id="title" placeholder="Card title…" value="${esc(editing.title)}" ${viewOnly ? "readonly" : ""} aria-label="Card title">
-      <textarea class="body" id="body" placeholder="Write notes, details, links, or anything to remember…" ${viewOnly ? "readonly" : ""} aria-label="Card notes">${esc(editing.body)}</textarea>
+      <div class="bodywrap"><div class="body-mirror" id="mirror" aria-hidden="true"></div><textarea class="body" id="body" placeholder="Write notes, details, links, or anything to remember…" ${viewOnly ? "readonly" : ""} aria-label="Card notes">${esc(editing.body)}</textarea></div>
       <div class="options ${viewOnly ? "hidden" : ""}"><div class="field"><label>Card color</label><div class="swatches">${swatches}</div></div></div>
-      <div class="attachhead"><span>${ico("clip")} Attachments</span><button class="attachbtn ${viewOnly ? "hidden" : ""}" id="attach">${ico("plus")} Add files</button></div>
-      <div class="files" id="files"></div>
+      <section class="attachments" aria-label="Attachments">
+        <div class="attachhead"><span>${ico("clip")} Attachments <b class="acount hidden" id="acount"></b></span><button class="attachbtn ${viewOnly ? "hidden" : ""}" id="attach">${ico("plus")} Add files</button></div>
+        <div class="files" id="files"></div>
+      </section>
     </div>
     <footer class="panelbottom"><div><button class="danger ${viewOnly || !cardId ? "hidden" : ""}" id="delete">${ico("trash")} Delete</button><span class="meta" id="meta"></span></div>
       <div><button class="secondary" id="cancel">${viewOnly ? "Close" : "Cancel"}</button>${viewOnly ? `<button class="primary" id="edit">${ico("edit")} Edit card</button>` : `<button class="primary" id="save">${ico("check")} ${cardId ? "Save card" : "Create card"}</button>`}</div></footer>
   </section>`;
-  const reopenEdit = () => { activeEditor = null; closeNow(); openCard(cardId, false, true); };
+  // Switching to edit keeps your place: same scroll position and the same find match.
+  const reopenEdit = () => { const f = finder.state(), top = pb.scrollTop; activeEditor = null; closeNow(); openCard(cardId, false, true, { find: f.query, index: f.index, scrollTop: top, keepFind: true }); };
   const closeNow = () => { activeEditor = null; layers.splice(layers.findIndex(l => l.el === wrap), 1); wrap.remove(); };
   const layer = openLayer(wrap, {
     dismiss: async () => {
@@ -369,6 +378,15 @@ function openCard(cardId, viewOnly = false, noAnim = false) {
   });
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
   const q = s => wrap.querySelector(s);
+  const pb = q("#pbody"), ta = q("#body");
+  // The note box grows with its text, so the whole card scrolls as one page (no box scrolling inside the panel).
+  const grow = () => { const keep = pb.scrollTop; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; pb.scrollTop = keep; };
+  let lastWidth = 0;
+  const resizeWatch = new ResizeObserver(() => {
+    if (!pb.isConnected) return resizeWatch.disconnect(); // card closed
+    if (pb.clientWidth !== lastWidth) { lastWidth = pb.clientWidth; grow(); }
+  });
+  resizeWatch.observe(pb);
   const meta = () => { q("#meta").textContent = `${words(editing.body)} words${found ? " · edited " + fmtDate(found.updated) : ""}`; q("#dirty").classList.toggle("hidden", !isDirty()); };
   const commit = async (silent) => {
     editing.title = editing.title.trim() || "Untitled card"; editing.updated = Date.now();
@@ -381,13 +399,13 @@ function openCard(cardId, viewOnly = false, noAnim = false) {
 
   q("#close").onclick = q("#cancel").onclick = () => layer.dismiss();
   q("#title").oninput = e => { editing.title = e.target.value; meta(); };
-  q("#body").oninput = e => { editing.body = e.target.value; meta(); };
+  ta.oninput = e => { editing.body = e.target.value; meta(); grow(); finder.refresh(); };
   q("#copy").onclick = async () => { const t = (editing.title ? editing.title + "\n\n" : "") + editing.body; await window.atlas.copyText(t, S().clipClear); toast(S().clipClear ? `Copied · clipboard clears in ${S().clipClear}s` : "Copied"); };
   q("#pin").onclick = () => { editing.pinned = !editing.pinned; q("#pin").classList.toggle("on", editing.pinned); meta(); };
   if (viewOnly) q("#edit").onclick = reopenEdit;
   else {
     wrap.querySelectorAll("[data-color]").forEach(el => el.onclick = () => { editing.color = el.dataset.color; q("#cdot").style.background = editing.color; wrap.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("selected", x === el)); meta(); });
-    q("#attach").onclick = async () => { const r = await window.atlas.pickFiles(); addFiles(r.files); if (r.skipped.length) toast("Skipped (over 25 MB): " + r.skipped.join(", "), "error"); };
+    q("#attach").onclick = pickFiles;
     const doSave = async () => {
       const btn = q("#save"); if (!btn || btn.disabled) return;
       btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
@@ -396,13 +414,16 @@ function openCard(cardId, viewOnly = false, noAnim = false) {
     };
     q("#save").onclick = doSave; wrap.doSave = doSave;
     if (cardId) q("#delete").onclick = async () => { if (await deleteCard(board(), cardId)) { activeEditor = null; closeLayer(wrap); } };
-    // drag & drop + paste images
-    const pb = q("#pbody");
-    pb.addEventListener("dragover", e => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); pb.classList.add("dropping"); } });
-    pb.addEventListener("dragleave", e => { if (e.target === pb) pb.classList.remove("dropping"); });
-    pb.addEventListener("drop", e => { e.preventDefault(); pb.classList.remove("dropping"); readBrowserFiles([...e.dataTransfer.files]); });
+    // drag & drop anywhere on the panel (the overlay stays in view however far you've scrolled) + paste images
+    const panel = q(".panel"), hasFiles = e => !!e.dataTransfer?.types?.includes("Files");
+    let dragDepth = 0;
+    panel.addEventListener("dragenter", e => { if (hasFiles(e)) { dragDepth++; panel.classList.add("dropping"); } });
+    panel.addEventListener("dragleave", e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; panel.classList.remove("dropping"); } });
+    panel.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); panel.classList.add("dropping"); } });
+    panel.addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; panel.classList.remove("dropping"); readBrowserFiles([...(e.dataTransfer?.files || [])]); });
     wrap.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); readBrowserFiles(f); } });
   }
+  async function pickFiles() { const r = await window.atlas.pickFiles(); addFiles(r.files); if (r.skipped.length) toast("Skipped (over 25 MB): " + r.skipped.join(", "), "error"); }
   function addFiles(list) { for (const f of list) editing.attachments.push(f); drawFiles(); meta(); }
   function readBrowserFiles(list) {
     const ok = list.filter(f => f.size <= 25 * 1048576), bad = list.filter(f => f.size > 25 * 1048576);
@@ -410,20 +431,109 @@ function openCard(cardId, viewOnly = false, noAnim = false) {
     ok.forEach(f => { const r = new FileReader(); r.onload = () => addFiles([{ name: f.name || "pasted-image.png", size: f.size, mime: f.type || "application/octet-stream", data: String(r.result).split(",")[1] }]); r.readAsDataURL(f); });
   }
   function drawFiles() {
-    const el = q("#files"), images = [];
-    if (!editing.attachments.length) { el.innerHTML = `<p class="noattach">${viewOnly ? "No attachments." : "No attachments yet — drop files here, paste an image, or use Add files."}</p>`; return; }
+    const el = q("#files"), images = [], n = editing.attachments.length;
+    q("#acount").textContent = n; q("#acount").classList.toggle("hidden", !n);
+    if (!n) {
+      el.innerHTML = viewOnly ? `<p class="noattach">No attachments.</p>` : `<button type="button" class="dropzone" id="dropzone">${ico("clip")}<span>Drop files here, paste an image, or <b>browse</b></span><small>Up to 25 MB per file · stored encrypted in your vault</small></button>`;
+      const dz = q("#dropzone"); if (dz) dz.onclick = pickFiles;
+      finder.refresh(); return;
+    }
     el.innerHTML = editing.attachments.map((f, i) => {
       const rm = viewOnly ? "" : `<button class="rm" data-remove="${i}">Remove</button>`;
-      if (f.mime?.startsWith("image/")) { images.push(i); return `<div class="attachment-image"><button class="image-open" data-image="${i}" aria-label="View ${esc(f.name)} full size"><img class="image-preview" src="data:${f.mime};base64,${f.data}" alt="${esc(f.name)}"></button><div class="image-caption"><span class="name">${esc(f.name)} <small>${bytes(attSize(f))}</small></span><button data-download="${i}">Download</button>${rm}</div></div>`; }
-      return `<div class="file">${ico("file")}<span class="name">${esc(f.name)}</span><small>${bytes(attSize(f))}</small><button data-download="${i}">Download</button>${rm}</div>`;
+      if (f.mime?.startsWith("image/")) { images.push(i); return `<div class="attachment-image"><button class="image-open" data-image="${i}" aria-label="View ${esc(f.name)} full size"><img class="image-preview" src="data:${esc(f.mime)};base64,${f.data}" alt="${esc(f.name)}"></button><div class="image-caption"><span class="name"><span data-fname="${esc(f.name)}">${esc(f.name)}</span> <small>${bytes(attSize(f))}</small></span><button data-download="${i}">Download</button>${rm}</div></div>`; }
+      return `<div class="file">${ico("file")}<span class="name" data-fname="${esc(f.name)}">${esc(f.name)}</span><small>${bytes(attSize(f))}</small><button data-download="${i}">Download</button>${rm}</div>`;
     }).join("");
     el.querySelectorAll("[data-download]").forEach(b => b.onclick = async () => { const a = editing.attachments[+b.dataset.download]; if (await window.atlas.saveFile(a.name, a.data)) toast("Attachment saved"); });
     el.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => { editing.attachments.splice(+b.dataset.remove, 1); drawFiles(); meta(); });
     el.querySelectorAll("[data-image]").forEach(b => b.onclick = () => showImage(images, images.indexOf(+b.dataset.image)));
+    finder.refresh();
   }
-  drawFiles(); meta();
-  (viewOnly ? q("#edit") : cardId ? q("#body") : q("#title"))?.focus({ preventScroll: true });
+  const finder = wireFind(wrap, { ta, pb, mirror: q("#mirror"), files: q("#files") });
+  wrap.find = finder.focus; wrap.findStep = finder.step;
+  drawFiles(); meta(); grow();
+  if (opts.scrollTop != null) pb.scrollTop = opts.scrollTop;
+  if (opts.find) {
+    const hits = finder.set(opts.find, { index: opts.index || 0, scroll: opts.scrollTop == null ? "instant" : false, select: "caret" });
+    if (!hits && !opts.keepFind) finder.set("", { scroll: false, select: false }); // matched only the title/board: don't show "No results"
+  }
+  (viewOnly ? q("#edit") : cardId ? ta : q("#title"))?.focus({ preventScroll: true });
   wrap.isEditor = true;
+}
+
+/* ---------- find in card ----------
+   The note is a <textarea>, which can't style parts of its text, so matches are painted on a
+   "mirror" div placed exactly behind it with identical text and layout; only the <mark>
+   backgrounds of the mirror are visible through the transparent textarea. */
+function wireFind(wrap, { ta, pb, mirror, files }) {
+  const el = s => wrap.querySelector(s);
+  const box = el("#cfwrap"), input = el("#cfind"), count = el("#cfcount"), prev = el("#cfprev"), next = el("#cfnext");
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const BIG = 30000; // in longer notes, repaint after a short pause instead of on every keystroke
+  let ranges = [], marks = [], cur = -1, timer = 0, pending = null;
+  function paint() {
+    const text = ta.value, query = input.value;
+    ranges = findRanges(text, query);
+    mirror.innerHTML = ranges.length ? markRanges(text, ranges) : "";
+    files.querySelectorAll("[data-fname]").forEach(n => { n.innerHTML = markRanges(n.dataset.fname, findRanges(n.dataset.fname, query)); });
+    marks = [...mirror.querySelectorAll("mark"), ...files.querySelectorAll("mark")];
+  }
+  // select: true selects the match in the note, "caret" puts the cursor right after it, false leaves the cursor alone.
+  function show({ scroll = false, select = false } = {}) {
+    const active = !!input.value.trim(), n = marks.length;
+    marks.forEach((m, i) => m.classList.toggle("cur", i === cur));
+    box.classList.toggle("active", !!input.value);
+    count.textContent = !active ? "" : n ? `${cur + 1}/${n}` : "No results";
+    count.classList.toggle("none", active && !n);
+    prev.disabled = next.disabled = !n;
+    const m = marks[cur]; if (!m) return;
+    if (select && cur < ranges.length) { const [s, e] = ranges[cur]; try { ta.setSelectionRange(select === "caret" ? e : s, e); } catch { /* ignore */ } }
+    if (scroll) {
+      const r = m.getBoundingClientRect(), p = pb.getBoundingClientRect(), margin = 56;
+      if (r.top < p.top + margin || r.bottom > p.bottom - margin)
+        pb.scrollTo({ top: pb.scrollTop + r.top - p.top - pb.clientHeight * 0.35, behavior: scroll === "instant" || reduceMotion.matches ? "auto" : "smooth" });
+    }
+  }
+  function run(o = {}) {
+    const { keep = false, index = 0, scroll = true, select = true } = o;
+    clearTimeout(timer); pending = null; mirror.classList.remove("stale");
+    paint();
+    cur = marks.length ? Math.min(Math.max(keep ? cur : index, 0), marks.length - 1) : -1;
+    show({ scroll, select });
+  }
+  const later = (o, ms) => { clearTimeout(timer); pending = o; timer = setTimeout(() => run(o), ms); };
+  const flush = () => { const o = pending; if (o) run(o); return o; };
+  function step(d) {
+    const o = flush(); if (o && !o.keep) return; // a new query was still waiting: jumping to its first match is this step
+    if (!marks.length) return;
+    cur = (cur + d + marks.length) % marks.length; show({ scroll: true, select: true });
+  }
+  const clear = () => { input.value = ""; run({ scroll: false, select: false }); };
+  input.addEventListener("input", () => { if (ta.value.length > BIG) later({}, 120); else run(); });
+  input.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229) return; // Enter/Esc that confirm or cancel IME input (e.g. Japanese) belong to the IME
+    if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    else if (e.key === "Escape") { // first Esc clears the search, the next one goes back to the note; the card stays open
+      e.preventDefault(); e.stopPropagation();
+      if (input.value) clear(); else ta.focus({ preventScroll: true });
+    }
+  });
+  prev.onclick = () => step(-1);
+  next.onclick = () => step(1);
+  el("#cfclear").onclick = () => { clear(); input.focus(); };
+  show();
+  return {
+    step,
+    focus: () => { input.focus(); input.select(); },
+    refresh() { // text or attachments changed: repaint without moving the cursor
+      if (!input.value.trim() && !marks.length && !mirror.firstChild) return; // nothing highlighted, nothing to do
+      if (pending && !pending.keep) return; // a new query is about to be painted anyway
+      if (ta.value.length <= BIG) return run({ keep: true, scroll: false, select: false });
+      mirror.classList.add("stale"); // hide highlights that no longer line up until typing pauses
+      later({ keep: true, scroll: false, select: false }, 150);
+    },
+    set: (query, o) => { input.value = query || ""; run(o); return marks.length; },
+    state: () => { flush(); return { query: input.value, index: cur }; }
+  };
 }
 function showImage(indexes, pos) {
   const overlay = document.createElement("div"); overlay.className = "lightbox";
@@ -516,7 +626,7 @@ function showAbout() {
   wrap.querySelector("#aok").onclick = () => closeLayer(wrap);
 }
 function showShortcuts() {
-  const rows = [["New card", `${MOD} N`], ["Search", `${MOD} F`], ["Save card (in editor)", `${MOD} S`], ["Lock vault", `${MOD} L`], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`], ["Close dialog / panel", "Esc"], ["This list", "?"]];
+  const rows = [["New card", `${MOD} N`], ["Search all boards", `${MOD} F`], ["Find inside an open card", `${MOD} F`], ["Next match (card search)", "Enter"], ["Previous match (card search)", "Shift Enter"], ["Save card (in editor)", `${MOD} S`], ["Lock vault", `${MOD} L`], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`], ["Close dialog / panel", "Esc"], ["This list", "?"]];
   const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${l}</span><span>${k.split(" ").map(x => `<kbd>${x}</kbd>`).join("")}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`);
   wrap.querySelector("#ok").onclick = () => closeLayer(wrap);
 }
@@ -626,6 +736,8 @@ document.addEventListener("keydown", e => {
   const top = layers.at(-1);
   if (top?.el?._nav && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { top.el._nav(e.key === "ArrowLeft" ? -1 : 1); return; }
   if (mod && k === "s" && top?.el?.doSave) { e.preventDefault(); top.el.doSave(); return; }
+  if (mod && k === "f" && top?.el?.find) { e.preventDefault(); top.el.find(); return; }
+  if (e.key === "F3" && top?.el?.findStep) { e.preventDefault(); top.el.findStep(e.shiftKey ? -1 : 1); return; }
   if (mod && k === "l") { e.preventDefault(); lock(); return; }
   if (mod && e.shiftKey && k === "h") { e.preventDefault(); setSetting("privacy", !S().privacy); renderCards(false); return; }
   if (layers.length) return;

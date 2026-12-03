@@ -283,10 +283,10 @@ function modal(html, { cls = "", wide = false, dismiss } = {}) {
   const first = wrap.querySelector("input,textarea"); (first || wrap.querySelector("button"))?.focus();
   return wrap;
 }
-function askToConfirm({ title, message, confirmLabel = "Delete" }) {
+function askToConfirm({ title, message, confirmLabel = "Delete", danger = true }) {
   return new Promise(resolve => {
     const wrap = document.createElement("div"); wrap.className = "modal center"; wrap.style.zIndex = 200;
-    wrap.innerHTML = `<section class="confirm-dialog" role="alertdialog" aria-modal="true"><h2>${esc(title)}</h2><p>${esc(message)}</p><div class="confirm-actions"><button type="button" class="secondary" data-c="0">Cancel</button><button type="button" class="confirm-delete" data-c="1">${esc(confirmLabel)}</button></div></section>`;
+    wrap.innerHTML = `<section class="confirm-dialog" role="alertdialog" aria-modal="true"><h2>${esc(title)}</h2><p>${esc(message)}</p><div class="confirm-actions"><button type="button" class="secondary" data-c="0">Cancel</button><button type="button" class="${danger ? "confirm-delete" : "primary"}" data-c="1">${esc(confirmLabel)}</button></div></section>`;
     let done = false;
     const finish = v => { if (done) return; done = true; closeLayer(wrap); resolve(v); };
     openLayer(wrap, { dismiss: () => finish(false) });
@@ -310,6 +310,18 @@ function showMenu(items, x, y, anchor) {
   menu.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { close(); items[+b.dataset.i].run(); });
   setTimeout(() => { document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", esc2, true); }, 0);
   menu.querySelector("button")?.focus();
+}
+
+/* ---------- links (F10) ----------
+   Links in notes and fields never open without asking, and only web and email links are allowed (main checks again). */
+function safeUrl(s) { try { const u = new URL(String(s ?? "").trim()); return ["http:", "https:", "mailto:"].includes(u.protocol) ? u.href : null; } catch { return null; } }
+async function openExternal(url) {
+  const href = safeUrl(url);
+  if (!href) { toast("Only web and email links can be opened.", "error"); return false; }
+  if (!await askToConfirm({ title: "Open this link in your browser?", message: href, confirmLabel: "Open", danger: false })) return false;
+  const ok = await window.atlas.openLink(href);
+  if (!ok) toast("Could not open the link.", "error");
+  return ok;
 }
 
 /* ---------- settings application ---------- */

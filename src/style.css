@@ -356,3 +356,4 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .attachment-image.missing .image-open{background:var(--surface-2);min-height:64px}
 .attachment-image.missing .image-open::after{content:"File missing";color:var(--muted);font-size:13px}
 .lightbox-missing{color:#fff;opacity:.8}
+.confirm-dialog p{overflow-wrap:anywhere}

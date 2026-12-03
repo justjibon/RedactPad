@@ -1,0 +1,39 @@
+{
+  "name": "redactpad-portable",
+  "version": "1.2.0",
+  "description": "RedactPad \u2014 offline, password-encrypted notes",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.justjibon.redactpad",
+    "productName": "RedactPad",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "artifactName": "RedactPad-Portable-${version}.${ext}"
+    },
+    "artifactName": "RedactPad-v1-Portable-${version}.${ext}"
+  },
+  "productName": "RedactPad",
+  "author": {
+    "name": "Nazrul Islam Jibon",
+    "url": "https://justjibon.com"
+  },
+  "homepage": "https://justjibon.com"
+}

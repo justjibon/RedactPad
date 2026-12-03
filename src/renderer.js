@@ -1,0 +1,639 @@
+/* RedactPad v1.2 renderer */
+const $ = s => document.querySelector(s);
+const MAC = /Mac/i.test(navigator.platform);
+const MOD = MAC ? "⌘" : "Ctrl";
+
+const COLORS = [["Black", "#000000"], ["Red", "#FF0000"], ["Green", "#00FF00"], ["Yellow", "#FFFF00"], ["Gray 50", "#808080"], ["Sky blue", "#56B4E9"], ["Orange", "#E69F00"], ["White", "#FFFFFF"], ["Purple", "#6652b5"]];
+const BOARD_COLORS = ["#d7a15f", "#7fa5d9", "#6652b5", "#4fb286", "#e57c84", "#b58ad9", "#e6c34a", "#6fb7c9"];
+const DEFAULT_SETTINGS = { theme: "system", autoLockMin: 5, lockOnMinimize: true, privacy: false, blurOnBlur: false, protect: false, clipClear: 20, sort: "manual" };
+
+let vaultPath = "", data = null, boardId = "", editing = null, search = "";
+let lastActive = Date.now(), lastSaved = null, activeEditor = null, dragId = null;
+
+/* ---------- utils ---------- */
+const uid = () => crypto.randomUUID();
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const blank = () => ({ id: uid(), title: "", body: "", color: "#6652b5", pinned: false, attachments: [], created: Date.now(), updated: Date.now() });
+const starter = () => [{ id: uid(), name: "Finance", description: "", color: "#d7a15f", cards: [] }, { id: uid(), name: "Social", description: "", color: "#7fa5d9", cards: [] }];
+const hhmm = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const fmtDate = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB";
+const words = s => (s.trim().match(/\S+/g) || []).length;
+const ago = t => { const m = Math.floor((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"; };
+const attSize = a => a.size || Math.floor((a.data || "").length * 0.75);
+function textOn(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return "#000";
+  const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return (r * 299 + g * 587 + b * 114) / 1000 < 140 ? "#fff" : "#000";
+}
+const highlight = (text, q) => {
+  const safe = esc(text); if (!q) return safe;
+  const re = new RegExp("(" + esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig");
+  return safe.replace(re, "<mark>$1</mark>");
+};
+
+const ICONS = {
+  plus: "M12 5v14M5 12h14", x: "M18 6 6 18M6 6l12 12", check: "M20 6 9 17l-5-5",
+  search: "M21 21l-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z",
+  lock: "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4",
+  sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  eyeOff: "M17.9 17.9A10.9 10.9 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.8 9.8 0 0 1 12 4c6.4 0 10 7 10 7a18.6 18.6 0 0 1-2.2 3.2M14.1 14.1a3 3 0 1 1-4.2-4.2M2 2l20 20",
+  pin: "M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+  copy: "M9 9h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+  trash: "M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2",
+  clip: "M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
+  dots: "M5 12h.01M12 12h.01M19 12h.01", edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z", sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  auto: "M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 21h8M12 17v4",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  key: "M7.5 21a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3",
+  shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
+  folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
+  refresh: "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5", left: "M15 18l-6-6 6-6", right: "M9 18l6-6-6-6",
+  globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z",
+  keyboard: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"
+};
+const ico = (n, extra = "") => `<svg class="i ${extra}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[n]}"/></svg>`;
+
+/* ---------- data ---------- */
+function normalize(v) {
+  const fresh = () => ({ boards: [{ id: uid(), name: "My board", description: "", color: "#6652b5", cards: [] }] });
+  if (!v || typeof v !== "object") v = fresh();
+  if (!Array.isArray(v.boards)) v = Array.isArray(v) ? { boards: v } : fresh();
+  v.boards = v.boards.filter(b => b && typeof b === "object").map(b => ({
+    ...b, id: b.id || uid(), name: String(b.name || "Untitled board"), description: String(b.description || ""),
+    color: b.color || "#6652b5",
+    cards: (Array.isArray(b.cards) ? b.cards : []).map(c => ({ pinned: false, created: c.updated || Date.now(), attachments: [], ...c, attachments: Array.isArray(c.attachments) ? c.attachments : [] }))
+  }));
+  if (!v.boards.length) v.boards = fresh().boards;
+  v.settings = { ...DEFAULT_SETTINGS, ...(v.settings || {}) };
+  return v;
+}
+function board() {
+  data = normalize(data);
+  let b = data.boards.find(x => x.id === boardId);
+  if (!b) { b = data.boards[0]; boardId = b.id; }
+  return b;
+}
+const S = () => data?.settings || DEFAULT_SETTINGS;
+
+let saveChain = Promise.resolve({ ok: true });
+function save() {
+  saveChain = saveChain.then(() => window.atlas.saveVault(data)).then(r => {
+    if (r?.ok) { lastSaved = r.at; const el = $("#savedat"); if (el) { el.textContent = "Saved " + hhmm(lastSaved); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } }
+    return r;
+  }).catch(e => ({ ok: false, error: e?.message || String(e) }));
+  return saveChain;
+}
+async function persist(msg) {
+  const r = await save();
+  if (!r?.ok) toast("Could not save: " + (r?.error || "unknown error"), "error");
+  else if (msg) toast(msg);
+  return r?.ok;
+}
+
+/* ---------- toast / layers ---------- */
+function toast(text, kind = "ok") {
+  const t = document.createElement("div"); t.className = "toast " + kind;
+  t.innerHTML = ico(kind === "error" ? "x" : "check") + `<span>${esc(text)}</span>`;
+  $("#toasts").appendChild(t);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 220); }, kind === "error" ? 5000 : 2200);
+}
+const layers = [];
+function openLayer(el, { dismiss } = {}) {
+  const layer = { el, prev: document.activeElement, dismiss: dismiss || (() => closeLayer(el)) };
+  layers.push(layer); document.body.appendChild(el);
+  return layer;
+}
+function closeLayer(el) {
+  const i = layers.findIndex(l => l.el === el); if (i < 0) return;
+  const [l] = layers.splice(i, 1);
+  el.classList.add("out"); setTimeout(() => el.remove(), 190);
+  if (l.prev && document.contains(l.prev)) l.prev.focus?.();
+}
+function closeAllLayers() { [...layers].forEach(l => l.el.remove()); layers.length = 0; document.querySelectorAll(".board-menu").forEach(x => x.remove()); }
+function trapTab(e) {
+  if (e.key !== "Tab" || !layers.length) return;
+  const els = [...layers.at(-1).el.querySelectorAll("button:not([disabled]),input:not([disabled]),textarea,select,[tabindex]:not([tabindex='-1'])")].filter(x => x.offsetParent !== null);
+  if (!els.length) return;
+  const first = els[0], last = els.at(-1);
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+function modal(html, { cls = "", wide = false, dismiss } = {}) {
+  const wrap = document.createElement("div"); wrap.className = "modal center " + cls;
+  wrap.innerHTML = `<section class="dialog ${wide ? "wide" : ""}" role="dialog" aria-modal="true">${html}</section>`;
+  const layer = openLayer(wrap, { dismiss });
+  wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
+  const first = wrap.querySelector("input,textarea"); (first || wrap.querySelector("button"))?.focus();
+  return wrap;
+}
+function askToConfirm({ title, message, confirmLabel = "Delete" }) {
+  return new Promise(resolve => {
+    const wrap = document.createElement("div"); wrap.className = "modal center"; wrap.style.zIndex = 200;
+    wrap.innerHTML = `<section class="confirm-dialog" role="alertdialog" aria-modal="true"><h2>${esc(title)}</h2><p>${esc(message)}</p><div class="confirm-actions"><button type="button" class="secondary" data-c="0">Cancel</button><button type="button" class="confirm-delete" data-c="1">${esc(confirmLabel)}</button></div></section>`;
+    let done = false;
+    const finish = v => { if (done) return; done = true; closeLayer(wrap); resolve(v); };
+    openLayer(wrap, { dismiss: () => finish(false) });
+    wrap.querySelector('[data-c="0"]').onclick = () => finish(false);
+    wrap.querySelector('[data-c="1"]').onclick = () => finish(true);
+    wrap.addEventListener("mousedown", e => { if (e.target === wrap) finish(false); });
+    wrap.querySelector('[data-c="0"]').focus(); // Enter never confirms a delete by accident
+  });
+}
+function showMenu(items, x, y, anchor) {
+  document.querySelectorAll(".board-menu").forEach(m => m.remove());
+  const menu = document.createElement("div"); menu.className = "board-menu"; menu.setAttribute("role", "menu");
+  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head">${esc(it.head)}</div>` : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? "menu-danger" : ""}">${it.icon ? ico(it.icon) : ""}${esc(it.label)}</button>`).join("");
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+  const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc2, true); };
+  const away = e => { if (!menu.contains(e.target)) close(); };
+  const esc2 = e => { if (e.key === "Escape") { e.stopPropagation(); close(); anchor?.focus?.(); } };
+  menu.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { close(); items[+b.dataset.i].run(); });
+  setTimeout(() => { document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", esc2, true); }, 0);
+  menu.querySelector("button")?.focus();
+}
+
+/* ---------- settings application ---------- */
+const darkMQ = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const t = S().theme;
+  document.documentElement.dataset.theme = t === "system" ? (darkMQ.matches ? "dark" : "light") : t;
+}
+darkMQ.addEventListener?.("change", applyTheme);
+function applySettings() {
+  applyTheme();
+  document.body.classList.toggle("privacy", !!S().privacy);
+  window.atlas.protectWindow(!!S().protect);
+}
+function setSetting(k, v) { data.settings[k] = v; applySettings(); persist(); }
+
+/* ---------- shell + rendering ---------- */
+function visibleCards(b) {
+  const list = b.cards.slice(), sort = S().sort;
+  if (sort === "recent") list.sort((a, c) => c.updated - a.updated);
+  else if (sort === "oldest") list.sort((a, c) => a.updated - c.updated);
+  else if (sort === "az") list.sort((a, c) => (a.title || "").localeCompare(c.title || "", undefined, { sensitivity: "base" }));
+  return [...list.filter(c => c.pinned), ...list.filter(c => !c.pinned)];
+}
+function renderShell() {
+  const b = board();
+  $("#app").innerHTML = `<div class="shell">
+  <aside class="sidebar">
+    <div class="brand" id="brand" role="button" tabindex="0" title="About RedactPad"><img src="../assets/redactpad-icon.png" alt=""><div><b>Redact<span>Pad</span></b><small>ENCRYPTED NOTES</small></div></div>
+    <div class="label">YOUR BOARDS</div>
+    <nav id="nav" aria-label="Boards"></nav>
+    <button class="addboard" id="addboard">${ico("plus")} Add a board</button>
+    <div class="side-foot">
+      <div class="status"><b>${ico("shield")} Encrypted vault</b>Offline · <span class="savedat" id="savedat">${lastSaved ? "Saved " + hhmm(lastSaved) : "Up to date"}</span></div>
+      <div class="side-actions"><button class="side-btn" id="settingsBtn" title="Settings (${MOD}+,)">${ico("sliders")} Settings</button><button class="side-btn lock" id="logout" title="Lock vault (${MOD}+L)">${ico("lock")} Lock</button></div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div class="crumb" id="crumb"></div>
+      <div class="top-controls">
+        <span class="lockchip hidden" id="lockchip">${ico("lock")}<span id="lockleft"></span></span>
+        <div class="searchwrap">${ico("search")}<input id="search" class="search" placeholder="Search all boards…" value="${esc(search)}" aria-label="Search all boards" autocomplete="off"><kbd class="sk" id="sk">${MOD} F</kbd><button class="icon-btn clear hidden" id="clearSearch" aria-label="Clear search">${ico("x")}</button></div>
+        <button class="icon-btn" id="privacyBtn" aria-label="Toggle privacy mode" title="Privacy mode — blur card titles (${MOD}+Shift+H)">${ico("eye")}</button>
+      </div>
+    </header>
+    <div class="scroller"><section class="content" id="content"></section></div>
+  </main></div>`;
+  $("#addboard").onclick = () => showBoardForm();
+  $("#settingsBtn").onclick = showSettings;
+  $("#brand").onclick = showAbout;
+  $("#brand").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showAbout(); } };
+  $("#logout").onclick = () => lock();
+  $("#privacyBtn").onclick = () => setSetting("privacy", !S().privacy);
+  $("#clearSearch").onclick = () => { search = ""; $("#search").value = ""; $("#search").focus(); renderCards(); };
+  $("#search").oninput = e => { search = e.target.value; renderCards(false); };
+  renderNav(); renderCards(true);
+}
+function renderNav() {
+  const b = board();
+  $("#nav").innerHTML = data.boards.map(x => `<div class="board-row"><button class="board ${x.id === b.id ? "active" : ""}" data-board="${esc(x.id)}"><i class="dot" style="background:${esc(x.color)}"></i><span class="boardname">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}">${ico("dots")}</button></div>`).join("");
+  document.querySelectorAll("[data-board]").forEach(el => el.onclick = () => { if (boardId === el.dataset.board && !search) return; boardId = el.dataset.board; search = ""; const s = $("#search"); if (s) s.value = ""; renderNav(); renderCards(true); });
+  document.querySelectorAll("[data-board-menu]").forEach(el => el.onclick = e => {
+    e.stopPropagation(); const bd = data.boards.find(x => x.id === el.dataset.boardMenu); const r = el.getBoundingClientRect();
+    if (bd) showMenu([{ label: "Edit board", icon: "edit", run: () => showBoardManager(bd) }, { label: "Delete board", icon: "trash", danger: true, run: () => removeBoard(bd) }], r.right + 6, r.top, el);
+  });
+}
+function renderCards(animate = true) {
+  const b = board(), q = search.trim();
+  const crumb = $("#crumb"); if (crumb) crumb.innerHTML = `RedactPad &nbsp;/&nbsp; <b>${esc(q ? "Search" : b.name)}</b>`;
+  $("#clearSearch").classList.toggle("hidden", !q); $("#sk").classList.toggle("hidden", !!q);
+  $("#privacyBtn").classList.toggle("on", !!S().privacy); $("#privacyBtn").innerHTML = ico(S().privacy ? "eyeOff" : "eye");
+  const all = data.boards.flatMap(bd => bd.cards.map(c => ({ ...c, _b: bd })));
+  const ql = q.toLowerCase();
+  const shown = q ? all.filter(c => (c.title + " " + c.body + " " + c._b.name).toLowerCase().includes(ql)) : visibleCards(b).map(c => ({ ...c, _b: b }));
+  const manual = !q && S().sort === "manual";
+  const content = $("#content");
+  const head = q
+    ? `<div class="head"><div><div class="eyebrow">SEARCH</div><h1>Results</h1></div></div><div class="resultinfo">${shown.length} card${shown.length === 1 ? "" : "s"} matching “${esc(q)}” across all boards</div>`
+    : `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1>${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`;
+  const cardsHtml = shown.map((c, i) => `<button class="card ${c.pinned ? "pinned" : ""}" draggable="${manual}" data-card="${esc(c.id)}" data-board="${esc(c._b.id)}" style="background:${esc(c.color)};color:${textOn(c.color)};--i:${animate ? Math.min(i, 24) : 0}" title="Edited ${esc(ago(c.updated))}"><span class="card-badges"><span class="pinmark">${c.pinned ? ico("pin") : ""}</span><span>${c.attachments.length ? ico("clip") + c.attachments.length : ""}</span></span><h2>${highlight(c.title || "Untitled card", q)}</h2>${q ? `<small class="boardtag">${esc(c._b.name)}</small>` : ""}</button>`).join("");
+  const empty = !shown.length ? (q
+    ? `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>No matches</h2><p>Nothing found for “${esc(q)}”. Try a different word.</p></div>`
+    : `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>This board is ready for your notes</h2><p>Create a card to save details, files, and links.</p><button class="primary" id="emptynew">${ico("plus")} Create a card</button></div>`) : "";
+  content.innerHTML = `<div class="${animate ? "view" : ""}">${head}<div class="cards ${manual ? "manual" : ""}" id="cards">${cardsHtml}</div>${empty}</div>`;
+  const sort = $("#sort"); if (sort) { sort.value = S().sort; sort.onchange = () => { data.settings.sort = sort.value; persist(); renderCards(true); }; }
+  const nb = $("#new"); if (nb) nb.onclick = () => openCard(null);
+  const en = $("#emptynew"); if (en) en.onclick = () => openCard(null);
+  const grid = $("#cards");
+  grid.querySelectorAll("[data-card]").forEach(el => {
+    el.onclick = () => openFound(el, true);
+    el.oncontextmenu = e => { e.preventDefault(); cardMenu(el, e.clientX, e.clientY); };
+    el.onkeydown = e => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); const r = el.getBoundingClientRect(); cardMenu(el, r.left + 20, r.bottom - 10); } };
+    if (manual) wireDrag(el);
+  });
+}
+function findCard(el) { const bd = data.boards.find(x => x.id === el.dataset.board); const c = bd?.cards.find(x => x.id === el.dataset.card); return { bd, c }; }
+function openFound(el, view) { const { bd, c } = findCard(el); if (!c) return; if (boardId !== bd.id) { boardId = bd.id; renderNav(); } openCard(c.id, view); }
+function cardMenu(el, x, y) {
+  const { bd, c } = findCard(el); if (!c) return;
+  const others = data.boards.filter(b => b.id !== bd.id);
+  showMenu([
+    { label: "Open", icon: "eye", run: () => openFound(el, true) },
+    { label: "Edit", icon: "edit", run: () => openFound(el, false) },
+    { label: c.pinned ? "Unpin" : "Pin to top", icon: "pin", run: () => { c.pinned = !c.pinned; persist(); renderCards(false); } },
+    { label: "Duplicate", icon: "copy", run: () => { const d = clone(c); d.id = uid(); d.title = (c.title || "Untitled card") + " (copy)"; d.pinned = false; d.created = d.updated = Date.now(); bd.cards.splice(bd.cards.indexOf(c) + 1, 0, d); persist("Card duplicated"); renderNav(); renderCards(false); } },
+    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: o.name, icon: "folder", run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
+    "-", { label: "Delete", icon: "trash", danger: true, run: () => deleteCard(bd, c.id) }
+  ], x, y, el);
+}
+async function deleteCard(bd, cardId) {
+  if (!await askToConfirm({ title: "Delete card?", message: "Delete this card and its attachments? This cannot be undone.", confirmLabel: "Delete card" })) return false;
+  bd.cards = bd.cards.filter(c => c.id !== cardId);
+  renderNav(); renderCards(false); await persist("Card deleted"); return true;
+}
+function wireDrag(el) {
+  el.ondragstart = e => { dragId = el.dataset.card; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId); setTimeout(() => el.classList.add("dragging"), 0); };
+  el.ondragend = () => { dragId = null; document.querySelectorAll(".card").forEach(c => c.classList.remove("dragging", "drop-before", "drop-after")); };
+  el.ondragover = e => {
+    if (!dragId || dragId === el.dataset.card) return;
+    const b = board(), a = b.cards.find(c => c.id === dragId), t = b.cards.find(c => c.id === el.dataset.card);
+    if (!a || !t || !!a.pinned !== !!t.pinned) return; // keep pinned and unpinned groups separate
+    e.preventDefault(); const r = el.getBoundingClientRect(), before = e.clientX < r.left + r.width / 2;
+    el.classList.toggle("drop-before", before); el.classList.toggle("drop-after", !before);
+  };
+  el.ondragleave = () => el.classList.remove("drop-before", "drop-after");
+  el.ondrop = e => {
+    e.preventDefault(); const before = el.classList.contains("drop-before");
+    el.classList.remove("drop-before", "drop-after");
+    const b = board(), from = b.cards.findIndex(c => c.id === dragId); if (from < 0) return;
+    const [moved] = b.cards.splice(from, 1);
+    let to = b.cards.findIndex(c => c.id === el.dataset.card); if (!before) to++;
+    b.cards.splice(to, 0, moved); persist(); renderCards(false);
+  };
+}
+
+/* ---------- boards ---------- */
+function boardColorPicker(selected) {
+  return `<label class="dialog-label">Color</label><div class="swatches" id="bcolors">${BOARD_COLORS.map(c => `<button type="button" class="swatch ${c === selected ? "selected" : ""}" data-bc="${c}" style="background:${c}" aria-label="Board color ${c}"></button>`).join("")}</div>`;
+}
+function wireBoardColors(wrap, initial) {
+  let chosen = initial;
+  wrap.querySelectorAll("[data-bc]").forEach(b => b.onclick = () => { chosen = b.dataset.bc; wrap.querySelectorAll("[data-bc]").forEach(x => x.classList.toggle("selected", x === b)); });
+  return () => chosen;
+}
+function showBoardForm() {
+  const initial = BOARD_COLORS[data.boards.length % BOARD_COLORS.length];
+  const wrap = modal(`<h2>New board</h2><p>Give this board a name and optional description.</p><input type="text" id="boardName" maxlength="48" placeholder="e.g. Projects" aria-label="Board name"><textarea id="boardDescription" maxlength="240" placeholder="What belongs on this board? (optional)" style="margin-top:10px"></textarea>${boardColorPicker(initial)}<div class="dialog-actions"><button class="secondary" id="boardCancel">Cancel</button><button class="primary" id="boardCreate">Create board</button></div>`);
+  const color = wireBoardColors(wrap, initial), input = wrap.querySelector("#boardName");
+  wrap.querySelector("#boardCancel").onclick = () => closeLayer(wrap);
+  const go = () => {
+    const name = input.value.trim(); if (!name) { input.focus(); return; }
+    const created = { id: uid(), name, description: wrap.querySelector("#boardDescription").value.trim(), color: color(), cards: [] };
+    data.boards.push(created); boardId = created.id; search = ""; $("#search").value = "";
+    closeLayer(wrap); renderNav(); renderCards(true); persist("Board created");
+  };
+  wrap.querySelector("#boardCreate").onclick = go;
+  input.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+}
+function showBoardManager(bd) {
+  const wrap = modal(`<h2>Edit board</h2><p>Change its name, description or color, or delete this board.</p><label class="dialog-label" for="bn">Board name</label><input type="text" id="bn" maxlength="48" value="${esc(bd.name)}"><label class="dialog-label" for="bd">Description</label><textarea id="bd" maxlength="240" placeholder="What belongs on this board?">${esc(bd.description || "")}</textarea>${boardColorPicker(bd.color)}<div class="dialog-actions"><button class="danger" id="bdel">${ico("trash")} Delete</button><span class="grow"></span><button class="secondary" id="bcancel">Cancel</button><button class="primary" id="bsave">Save</button></div>`);
+  const color = wireBoardColors(wrap, bd.color), name = wrap.querySelector("#bn"); name.select();
+  wrap.querySelector("#bcancel").onclick = () => closeLayer(wrap);
+  const go = () => { const v = name.value.trim(); if (!v) { name.focus(); return; } bd.name = v; bd.description = wrap.querySelector("#bd").value.trim(); bd.color = color(); closeLayer(wrap); renderNav(); renderCards(false); persist("Board updated"); };
+  wrap.querySelector("#bsave").onclick = go;
+  wrap.querySelector("#bdel").onclick = () => { closeLayer(wrap); removeBoard(bd); };
+  name.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+}
+async function removeBoard(bd) {
+  if (!await askToConfirm({ title: "Delete board?", message: `Delete "${bd.name}" and its ${bd.cards.length} card${bd.cards.length === 1 ? "" : "s"}? This cannot be undone.`, confirmLabel: "Delete board" })) return;
+  data.boards = data.boards.filter(x => x.id !== bd.id);
+  if (!data.boards.length) data.boards.push({ id: uid(), name: "My board", description: "", color: "#6652b5", cards: [] });
+  if (boardId === bd.id) boardId = data.boards[0].id;
+  search = ""; $("#search").value = ""; renderNav(); renderCards(true); await persist("Board deleted");
+}
+
+/* ---------- card editor ---------- */
+function openCard(cardId, viewOnly = false, noAnim = false) {
+  const b = board();
+  const found = cardId ? b.cards.find(c => c.id === cardId) : null;
+  editing = found ? clone(found) : blank();
+  const snapshot = () => JSON.stringify({ t: editing.title, b: editing.body, c: editing.color, p: editing.pinned, a: editing.attachments.map(x => x.name + attSize(x)) });
+  const original = snapshot();
+  const isDirty = () => !viewOnly && snapshot() !== original;
+  const wrap = document.createElement("div"); wrap.className = "modal" + (noAnim ? " no-anim" : "");
+  const swatches = COLORS.map(([n, c]) => `<button class="swatch ${editing.color?.toUpperCase() === c.toUpperCase() ? "selected" : ""}" title="${n}" aria-label="${n}" data-color="${c}" style="background:${c}"></button>`).join("");
+  wrap.innerHTML = `<section class="panel" role="dialog" aria-modal="true" aria-label="Card">
+    <header class="paneltop"><small><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i>${esc(b.name.toUpperCase())}　·　CARD</small>
+      <div class="paneltools"><span class="dirty hidden" id="dirty" title="Unsaved changes"></span>
+        <button class="icon-btn ${editing.pinned ? "on" : ""}" id="pin" title="Pin to top" aria-label="Pin card">${ico("pin")}</button>
+        <button class="icon-btn" id="copy" title="Copy text (clipboard clears after ${S().clipClear}s)" aria-label="Copy card text">${ico("copy")}</button>
+        <button class="icon-btn" id="close" aria-label="Close">${ico("x")}</button></div></header>
+    <div class="panelbody" id="pbody">
+      <input class="title" id="title" placeholder="Card title…" value="${esc(editing.title)}" ${viewOnly ? "readonly" : ""} aria-label="Card title">
+      <textarea class="body" id="body" placeholder="Write notes, details, links, or anything to remember…" ${viewOnly ? "readonly" : ""} aria-label="Card notes">${esc(editing.body)}</textarea>
+      <div class="options ${viewOnly ? "hidden" : ""}"><div class="field"><label>Card color</label><div class="swatches">${swatches}</div></div></div>
+      <div class="attachhead"><span>${ico("clip")} Attachments</span><button class="attachbtn ${viewOnly ? "hidden" : ""}" id="attach">${ico("plus")} Add files</button></div>
+      <div class="files" id="files"></div>
+    </div>
+    <footer class="panelbottom"><div><button class="danger ${viewOnly || !cardId ? "hidden" : ""}" id="delete">${ico("trash")} Delete</button><span class="meta" id="meta"></span></div>
+      <div><button class="secondary" id="cancel">${viewOnly ? "Close" : "Cancel"}</button>${viewOnly ? `<button class="primary" id="edit">${ico("edit")} Edit card</button>` : `<button class="primary" id="save">${ico("check")} ${cardId ? "Save card" : "Create card"}</button>`}</div></footer>
+  </section>`;
+  const reopenEdit = () => { activeEditor = null; closeNow(); openCard(cardId, false, true); };
+  const closeNow = () => { activeEditor = null; layers.splice(layers.findIndex(l => l.el === wrap), 1); wrap.remove(); };
+  const layer = openLayer(wrap, {
+    dismiss: async () => {
+      if (isDirty() && !await askToConfirm({ title: "Discard changes?", message: "This card has unsaved changes. Close without saving?", confirmLabel: "Discard" })) return;
+      activeEditor = null; closeLayer(wrap); renderCards(false);
+    }
+  });
+  wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
+  const q = s => wrap.querySelector(s);
+  const meta = () => { q("#meta").textContent = `${words(editing.body)} words${found ? " · edited " + fmtDate(found.updated) : ""}`; q("#dirty").classList.toggle("hidden", !isDirty()); };
+  const commit = async (silent) => {
+    editing.title = editing.title.trim() || "Untitled card"; editing.updated = Date.now();
+    const cb = board(), idx = cb.cards.findIndex(c => c.id === editing.id);
+    if (idx < 0) cb.cards.unshift(editing); else cb.cards[idx] = editing;
+    const ok = await persist(silent ? "" : cardId ? "Card saved" : "Card created");
+    return ok;
+  };
+  activeEditor = { isDirty, hasContent: () => !!(editing.title.trim() || editing.body.trim() || editing.attachments.length), commit: () => commit(true) };
+
+  q("#close").onclick = q("#cancel").onclick = () => layer.dismiss();
+  q("#title").oninput = e => { editing.title = e.target.value; meta(); };
+  q("#body").oninput = e => { editing.body = e.target.value; meta(); };
+  q("#copy").onclick = async () => { const t = (editing.title ? editing.title + "\n\n" : "") + editing.body; await window.atlas.copyText(t, S().clipClear); toast(S().clipClear ? `Copied · clipboard clears in ${S().clipClear}s` : "Copied"); };
+  q("#pin").onclick = () => { editing.pinned = !editing.pinned; q("#pin").classList.toggle("on", editing.pinned); meta(); };
+  if (viewOnly) q("#edit").onclick = reopenEdit;
+  else {
+    wrap.querySelectorAll("[data-color]").forEach(el => el.onclick = () => { editing.color = el.dataset.color; q("#cdot").style.background = editing.color; wrap.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("selected", x === el)); meta(); });
+    q("#attach").onclick = async () => { const r = await window.atlas.pickFiles(); addFiles(r.files); if (r.skipped.length) toast("Skipped (over 25 MB): " + r.skipped.join(", "), "error"); };
+    const doSave = async () => {
+      const btn = q("#save"); if (!btn || btn.disabled) return;
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
+      if (await commit(false)) { activeEditor = null; closeLayer(wrap); renderNav(); renderCards(false); }
+      else { btn.disabled = false; btn.innerHTML = `${ico("check")} ${cardId ? "Save card" : "Create card"}`; }
+    };
+    q("#save").onclick = doSave; wrap.doSave = doSave;
+    if (cardId) q("#delete").onclick = async () => { if (await deleteCard(board(), cardId)) { activeEditor = null; closeLayer(wrap); } };
+    // drag & drop + paste images
+    const pb = q("#pbody");
+    pb.addEventListener("dragover", e => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); pb.classList.add("dropping"); } });
+    pb.addEventListener("dragleave", e => { if (e.target === pb) pb.classList.remove("dropping"); });
+    pb.addEventListener("drop", e => { e.preventDefault(); pb.classList.remove("dropping"); readBrowserFiles([...e.dataTransfer.files]); });
+    wrap.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); readBrowserFiles(f); } });
+  }
+  function addFiles(list) { for (const f of list) editing.attachments.push(f); drawFiles(); meta(); }
+  function readBrowserFiles(list) {
+    const ok = list.filter(f => f.size <= 25 * 1048576), bad = list.filter(f => f.size > 25 * 1048576);
+    if (bad.length) toast("Skipped (over 25 MB): " + bad.map(f => f.name).join(", "), "error");
+    ok.forEach(f => { const r = new FileReader(); r.onload = () => addFiles([{ name: f.name || "pasted-image.png", size: f.size, mime: f.type || "application/octet-stream", data: String(r.result).split(",")[1] }]); r.readAsDataURL(f); });
+  }
+  function drawFiles() {
+    const el = q("#files"), images = [];
+    if (!editing.attachments.length) { el.innerHTML = `<p class="noattach">${viewOnly ? "No attachments." : "No attachments yet — drop files here, paste an image, or use Add files."}</p>`; return; }
+    el.innerHTML = editing.attachments.map((f, i) => {
+      const rm = viewOnly ? "" : `<button class="rm" data-remove="${i}">Remove</button>`;
+      if (f.mime?.startsWith("image/")) { images.push(i); return `<div class="attachment-image"><button class="image-open" data-image="${i}" aria-label="View ${esc(f.name)} full size"><img class="image-preview" src="data:${f.mime};base64,${f.data}" alt="${esc(f.name)}"></button><div class="image-caption"><span class="name">${esc(f.name)} <small>${bytes(attSize(f))}</small></span><button data-download="${i}">Download</button>${rm}</div></div>`; }
+      return `<div class="file">${ico("file")}<span class="name">${esc(f.name)}</span><small>${bytes(attSize(f))}</small><button data-download="${i}">Download</button>${rm}</div>`;
+    }).join("");
+    el.querySelectorAll("[data-download]").forEach(b => b.onclick = async () => { const a = editing.attachments[+b.dataset.download]; if (await window.atlas.saveFile(a.name, a.data)) toast("Attachment saved"); });
+    el.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => { editing.attachments.splice(+b.dataset.remove, 1); drawFiles(); meta(); });
+    el.querySelectorAll("[data-image]").forEach(b => b.onclick = () => showImage(images, images.indexOf(+b.dataset.image)));
+  }
+  drawFiles(); meta();
+  (viewOnly ? q("#edit") : cardId ? q("#body") : q("#title"))?.focus({ preventScroll: true });
+  wrap.isEditor = true;
+}
+function showImage(indexes, pos) {
+  const overlay = document.createElement("div"); overlay.className = "lightbox";
+  const draw = () => { const f = editing.attachments[indexes[pos]]; overlay.innerHTML = `<button class="lightbox-btn close" aria-label="Close">${ico("x")}</button>${indexes.length > 1 ? `<button class="lightbox-btn prev" aria-label="Previous">${ico("left")}</button><button class="lightbox-btn next" aria-label="Next">${ico("right")}</button>` : ""}<div class="lightbox-content"><img src="data:${f.mime};base64,${f.data}" alt="${esc(f.name)}"><div>${esc(f.name)} · ${pos + 1}/${indexes.length}</div></div>`;
+    overlay.querySelector(".close").onclick = () => closeLayer(overlay);
+    overlay.querySelector(".prev")?.addEventListener("click", () => { pos = (pos + indexes.length - 1) % indexes.length; draw(); });
+    overlay.querySelector(".next")?.addEventListener("click", () => { pos = (pos + 1) % indexes.length; draw(); }); };
+  draw(); overlay.addEventListener("mousedown", e => { if (e.target === overlay) closeLayer(overlay); });
+  overlay._nav = d => { pos = (pos + d + indexes.length) % indexes.length; draw(); };
+  openLayer(overlay); overlay.querySelector(".close").focus();
+}
+
+/* ---------- settings / password / shortcuts ---------- */
+function showSettings() {
+  const s = S();
+  const att = data.boards.flatMap(b => b.cards.flatMap(c => c.attachments));
+  const cardsN = data.boards.reduce((n, b) => n + b.cards.length, 0);
+  const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l, ic]) => `<button type="button" data-v="${v}" class="${String(s[key]) === String(v) ? "on" : ""}">${ic ? ico(ic) : ""}${l}</button>`).join("")}</div>`;
+  const sw = (key, checked) => `<span class="switch"><input type="checkbox" data-sw="${key}" ${checked ? "checked" : ""}><i></i></span>`;
+  const wrap = modal(`<h2>Settings</h2><p>Stored inside your encrypted vault, so they travel with it.</p>
+  <div class="stats"><div class="stat"><b>${data.boards.length}</b><small>boards</small></div><div class="stat"><b>${cardsN}</b><small>cards</small></div><div class="stat"><b>${bytes(att.reduce((n, a) => n + attSize(a), 0))}</b><small>attachments</small></div></div>
+  <div class="set-section"><h3>APPEARANCE</h3><div class="set-row"><div><b>Theme</b></div>${seg("theme", [["system", "Auto", "auto"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]])}</div></div>
+  <div class="set-section"><h3>SECURITY &amp; PRIVACY</h3>
+    <div class="set-row"><div><b>Auto-lock</b><small>Lock the vault after you stop using it.</small></div>${seg("autoLockMin", [[0, "Off"], [1, "1m"], [5, "5m"], [15, "15m"], [30, "30m"]])}</div>
+    <div class="set-row"><div><b>Lock when minimized</b><small>Locks as soon as the window is hidden.</small></div>${sw("lockOnMinimize", s.lockOnMinimize)}</div>
+    <div class="set-row"><div><b>Privacy mode</b><small>Blur card titles until you hover them (${MOD}+Shift+H).</small></div>${sw("privacy", s.privacy)}</div>
+    <div class="set-row"><div><b>Blur when window loses focus</b><small>Hides the screen when you switch to another app.</small></div>${sw("blurOnBlur", s.blurOnBlur)}</div>
+    <div class="set-row"><div><b>Block screen capture</b><small>Screenshots and screen sharing show a blank window (Windows / macOS).</small></div>${sw("protect", s.protect)}</div>
+    <div class="set-row"><div><b>Clear copied text after</b><small>Wipes the clipboard so notes don't linger.</small></div>${seg("clipClear", [[0, "Never"], [10, "10s"], [20, "20s"], [60, "60s"]])}</div>
+  </div>
+  <div class="set-section"><h3>VAULT</h3>
+    <div class="set-row"><div><b>Change password</b><small>Re-encrypts the vault with a new key.</small></div><button class="secondary" id="chpw">${ico("key")} Change</button></div>
+    <div class="set-row"><div><b>Export encrypted backup</b><small>A copy of the vault you can store elsewhere.</small></div><button class="secondary" id="bk">${ico("download")} Export</button></div>
+    <div class="set-row"><div><b>Keyboard shortcuts</b></div><button class="secondary" id="sc">${ico("keyboard")} View</button></div>
+    <div class="set-row"><div><b>About RedactPad</b><small>Version, developer and website.</small></div><button class="secondary" id="ab">${ico("shield")} About</button></div>
+  </div>
+  <p class="meta" style="margin:16px 0 0" id="ver"></p>
+  <div class="dialog-actions"><button class="primary" id="done">Done</button></div>`, { wide: true });
+  window.atlas.version().then(v => { const e = wrap.querySelector("#ver"); if (e) e.textContent = "RedactPad v" + v + " · " + vaultPath; });
+  wrap.querySelectorAll("[data-seg]").forEach(g => g.querySelectorAll("button").forEach(b => b.onclick = () => {
+    g.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    const v = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v; setSetting(g.dataset.seg, v, true); lastActive = Date.now(); renderCards(false);
+  }));
+  wrap.querySelectorAll("[data-sw]").forEach(i => i.onchange = () => { setSetting(i.dataset.sw, i.checked, true); renderCards(false); });
+  wrap.querySelector("#done").onclick = () => closeLayer(wrap);
+  wrap.querySelector("#chpw").onclick = () => { closeLayer(wrap); showChangePassword(); };
+  wrap.querySelector("#sc").onclick = () => { closeLayer(wrap); showShortcuts(); };
+  wrap.querySelector("#ab").onclick = () => { closeLayer(wrap); showAbout(); };
+  wrap.querySelector("#bk").onclick = async () => { const r = await window.atlas.exportBackup(); if (r.ok) toast("Backup exported"); else if (!r.canceled) toast("Backup failed: " + r.error, "error"); };
+}
+function showChangePassword() {
+  const wrap = modal(`<h2>Change password</h2><p>Your notes are re-encrypted with the new password. There is no way to recover it if forgotten.</p><label class="dialog-label" for="op">Current password</label><input type="password" id="op" autocomplete="off"><label class="dialog-label" for="np">New password</label><input type="password" id="np" autocomplete="off">${strengthHTML()}<label class="dialog-label" for="np2">Confirm new password</label><input type="password" id="np2" autocomplete="off"><div class="dialog-error" id="pwerr"></div><div class="dialog-actions"><button class="secondary" id="pc">Cancel</button><button class="primary" id="pg">Change password</button></div>`);
+  wireStrength(wrap.querySelector("#np"), wrap);
+  const err = t => { wrap.querySelector("#pwerr").textContent = t; };
+  wrap.querySelector("#pc").onclick = () => closeLayer(wrap);
+  const go = async () => {
+    const o = wrap.querySelector("#op").value, n = wrap.querySelector("#np").value;
+    if (n.length < 10) return err("Use at least 10 characters for the new password.");
+    if (n !== wrap.querySelector("#np2").value) return err("New passwords do not match.");
+    const btn = wrap.querySelector("#pg"); btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Re-encrypting…`;
+    const r = await window.atlas.changePassword(o, n, data);
+    if (!r.ok) { btn.disabled = false; btn.textContent = "Change password"; return err(r.error); }
+    closeLayer(wrap); toast("Password changed");
+  };
+  wrap.querySelector("#pg").onclick = go;
+  wrap.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+}
+
+function showAbout() {
+  const wrap = modal(`<div class="about">
+    <img src="../assets/redactpad-icon.png" alt="">
+    <div class="wordmark">Redact<span>Pad</span></div>
+    <p class="tagline">Encrypted notes. Offline by design.</p>
+    <span class="ver-pill" id="aver">v…</span>
+    <div class="about-card">
+      <div><small>DEVELOPED BY</small><b>Nazrul Islam Jibon</b></div>
+      <button class="secondary" id="site">${ico("globe")} justjibon.com</button>
+    </div>
+    <ul class="about-facts">
+      <li>${ico("lock")} AES-256-GCM encryption with a scrypt-derived key</li>
+      <li>${ico("shield")} 100% offline — no accounts, no servers, no tracking</li>
+      <li>${ico("folder")} Your vault is one file that you own and can back up</li>
+    </ul>
+    <p class="meta">© ${new Date().getFullYear()} Nazrul Islam Jibon. All rights reserved.</p>
+    <div class="dialog-actions" style="justify-content:center;margin-top:16px"><button class="secondary" id="ash">${ico("keyboard")} Shortcuts</button><button class="primary" id="aok">Close</button></div>
+  </div>`);
+  window.atlas.version().then(v => { const e = wrap.querySelector("#aver"); if (e) e.textContent = "Version " + v; });
+  wrap.querySelector("#site").onclick = () => window.atlas.openSite();
+  wrap.querySelector("#ash").onclick = () => { closeLayer(wrap); showShortcuts(); };
+  wrap.querySelector("#aok").onclick = () => closeLayer(wrap);
+}
+function showShortcuts() {
+  const rows = [["New card", `${MOD} N`], ["Search", `${MOD} F`], ["Save card (in editor)", `${MOD} S`], ["Lock vault", `${MOD} L`], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`], ["Close dialog / panel", "Esc"], ["This list", "?"]];
+  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${l}</span><span>${k.split(" ").map(x => `<kbd>${x}</kbd>`).join("")}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`);
+  wrap.querySelector("#ok").onclick = () => closeLayer(wrap);
+}
+
+/* ---------- password helpers ---------- */
+function strengthScore(p) {
+  if (!p) return 0;
+  let s = Math.min(p.length, 20) * 3.5;
+  s += [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(p)).length * 6;
+  if (new Set(p).size < p.length / 2) s -= 15;
+  return Math.max(0, Math.min(100, s));
+}
+const strengthHTML = () => `<div class="strength" style="margin-top:8px"><div class="strength-bar"><i></i></div><small>Use 10+ characters; a long phrase works best.</small></div>`;
+function wireStrength(input, root) {
+  const bar = root.querySelector(".strength-bar i"), label = root.querySelector(".strength small");
+  const upd = () => { const s = strengthScore(input.value); bar.style.width = s + "%"; bar.style.background = s < 40 ? "#e5646e" : s < 65 ? "#e6a23c" : s < 85 ? "#6ab04c" : "#2f8a57"; label.textContent = !input.value ? "Use 10+ characters; a long phrase works best." : s < 40 ? "Weak" : s < 65 ? "Fair" : s < 85 ? "Good" : "Strong"; };
+  input.addEventListener("input", upd); upd();
+}
+function generatePassword(len = 20) {
+  const set = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+";
+  const r = new Uint32Array(len); crypto.getRandomValues(r);
+  return [...r].map(n => set[n % set.length]).join("");
+}
+
+/* ---------- gate / lock ---------- */
+function gate(message, isInfo = false) {
+  document.body.classList.remove("privacy", "away");
+  document.documentElement.dataset.theme = darkMQ.matches ? "dark" : "light";
+  $("#app").innerHTML = `<div class="gate"><div class="gatebox" id="gatebox"><div class="gate-mark"><img src="../assets/redactpad-icon.png" alt=""><div class="wordmark">Redact<span>Pad</span></div><p class="tagline">Encrypted notes. Offline by design.</p></div><div class="gate-step" id="step"><button class="primary" id="chooseExisting">${ico("lock")} I already have an encrypted vault</button><button class="secondary" id="chooseNew">${ico("plus")} Create a new vault</button><p class="hint">Choose the option that matches your situation. RedactPad runs offline and keeps the encrypted vault in the folder you select.</p></div><div id="gateerror" class="${isInfo ? "info" : ""}">${esc(message || "")}</div><div class="gate-note">Made by <button class="linkbtn" id="gateAbout">Nazrul Islam Jibon</button> · <button class="linkbtn" id="gateSite">justjibon.com</button></div></div></div>`;
+  const err = (t, shake) => { const e = $("#gateerror"); e.className = ""; e.textContent = t; if (shake) { const b = $("#gatebox"); b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake"); } };
+  async function chooseVault(wantExisting) {
+    const file = await window.atlas.chooseVault(wantExisting); if (!file) return;
+    vaultPath = file; const exists = await window.atlas.vaultExists(file);
+    if (wantExisting && !exists) return err("No encrypted vault was selected. Choose an existing .enc file, or create a new vault.");
+    if (!wantExisting && exists) return err("A vault already exists there. Choose “I already have an encrypted vault” to unlock it, or select another location.");
+    err("");
+    const pwField = (id, ph) => `<div class="field-pw"><input type="password" id="${id}" placeholder="${ph}" autocomplete="off"><span class="pw-tools"><button type="button" class="icon-btn" data-reveal="${id}" aria-label="Show password" title="Show password">${ico("eye")}</button></span></div>`;
+    $("#step").innerHTML = `<p class="path">${esc(vaultPath)}</p><h2>${exists ? "Unlock your vault" : "Create your vault"}</h2>${pwField("pw", exists ? "Vault password" : "Create a strong password")}${exists ? "" : pwField("pw2", "Confirm password") + strengthHTML()}<button class="primary" id="go">${exists ? "Unlock" : "Create encrypted vault"}</button><button class="secondary" id="back">Back</button><p class="hint">Password is never sent anywhere. Keep it safe: it cannot be recovered if forgotten.</p>`;
+    if (!exists) {
+      wireStrength($("#pw"), $("#step"));
+      const tools = document.querySelector('[data-reveal="pw"]').parentElement;
+      tools.insertAdjacentHTML("afterbegin", `<button type="button" class="icon-btn" id="gen" aria-label="Generate password" title="Generate a strong password">${ico("refresh")}</button>`);
+      $("#gen").onclick = () => { const p = generatePassword(); $("#pw").value = p; $("#pw2").value = p; $("#pw").type = $("#pw2").type = "text"; $("#pw").dispatchEvent(new Event("input")); toast("Strong password generated — save it somewhere safe"); };
+    }
+    document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => { const f = document.getElementById(b.dataset.reveal); const show = f.type === "password"; f.type = show ? "text" : "password"; b.innerHTML = ico(show ? "eyeOff" : "eye"); });
+    $("#back").onclick = () => gate();
+    $("#pw").focus();
+    const go = async () => {
+      const pw = $("#pw").value;
+      if (pw.length < 10) return err("Use at least 10 characters for your password.", true);
+      if (!exists && pw !== $("#pw2").value) return err("Passwords do not match.", true);
+      const btn = $("#go"); btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${exists ? "Unlocking…" : "Encrypting…"}`;
+      let r;
+      if (exists) { r = await window.atlas.openVault(vaultPath, pw); if (r.ok) data = normalize(r.data); }
+      else { data = normalize({ boards: starter() }); r = await window.atlas.createVault(vaultPath, pw, data); }
+      $("#pw").value = ""; if ($("#pw2")) $("#pw2").value = "";
+      if (!r.ok) { btn.disabled = false; btn.textContent = exists ? "Unlock" : "Create encrypted vault"; return err(r.error, true); }
+      boardId = data.boards[0].id; search = ""; lastActive = Date.now(); lastSaved = null;
+      const box = $("#gatebox"); box.classList.add("leaving");
+      setTimeout(() => { applySettings(); renderShell(); if (!exists) toast("Vault created — welcome to RedactPad"); }, 280);
+    };
+    $("#go").onclick = go;
+    $("#step").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); });
+  }
+  $("#gateSite").onclick = () => window.atlas.openSite();
+  $("#gateAbout").onclick = () => window.atlas.openSite();
+  $("#chooseExisting").onclick = () => chooseVault(true);
+  $("#chooseNew").onclick = () => chooseVault(false);
+}
+let locking = false;
+async function lock(reason) {
+  if (!data || locking) return; locking = true;
+  try {
+    if (reason === "idle" && activeEditor?.isDirty() && activeEditor.hasContent()) await activeEditor.commit(); // never lose an in-progress note
+    const r = await save();
+    if (!r?.ok && !reason) { toast("Could not save before locking: " + (r?.error || "unknown error"), "error"); return; }
+    await window.atlas.lockVault(); await window.atlas.protectWindow(false);
+    closeAllLayers(); activeEditor = null; data = null; vaultPath = ""; search = ""; boardId = ""; lastSaved = null;
+    $("#toasts").innerHTML = "";
+    gate(reason === "idle" ? "Locked after a period of inactivity." : reason === "minimize" ? "Locked because the window was minimized." : "", true);
+  } finally { locking = false; }
+}
+
+/* ---------- global behaviour ---------- */
+["pointermove", "pointerdown", "keydown", "wheel"].forEach(ev => addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true, capture: true }));
+setInterval(() => {
+  const chip = $("#lockchip"); if (!data || !chip) return;
+  const min = S().autoLockMin; if (!min) { chip.classList.add("hidden"); return; }
+  const left = min * 60000 - (Date.now() - lastActive);
+  if (left <= 0) { lock("idle"); return; }
+  const show = left <= 30000; chip.classList.toggle("hidden", !show);
+  if (show) $("#lockleft").textContent = "Locking in " + Math.ceil(left / 1000) + "s";
+}, 1000);
+document.addEventListener("visibilitychange", () => { if (document.hidden && data && S().lockOnMinimize) lock("minimize"); });
+addEventListener("blur", () => { if (data && S().blurOnBlur) document.body.classList.add("away"); });
+addEventListener("focus", () => document.body.classList.remove("away"));
+document.addEventListener("keydown", e => {
+  trapTab(e);
+  if (!data) return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  if (e.key === "Escape") {
+    const top = layers.at(-1);
+    if (top) { e.preventDefault(); top.dismiss(); }
+    else if (search && document.activeElement === $("#search")) { search = ""; $("#search").value = ""; renderCards(false); }
+    return;
+  }
+  const top = layers.at(-1);
+  if (top?.el?._nav && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { top.el._nav(e.key === "ArrowLeft" ? -1 : 1); return; }
+  if (mod && k === "s" && top?.el?.doSave) { e.preventDefault(); top.el.doSave(); return; }
+  if (mod && k === "l") { e.preventDefault(); lock(); return; }
+  if (mod && e.shiftKey && k === "h") { e.preventDefault(); setSetting("privacy", !S().privacy); renderCards(false); return; }
+  if (layers.length) return;
+  if (mod && k === "n") { e.preventDefault(); openCard(null); }
+  else if (mod && k === "f") { e.preventDefault(); $("#search")?.focus(); $("#search")?.select(); }
+  else if (mod && k === ",") { e.preventDefault(); showSettings(); }
+  else if (e.key === "?" && !typing) { e.preventDefault(); showShortcuts(); }
+});
+
+applyTheme();
+gate();

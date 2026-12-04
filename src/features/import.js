@@ -3,3 +3,5 @@
 
 // Settings → Import.
 function showImport() { }
+// Unlock screen (F18): "Vaults on this drive" card into el; onPick(path) continues the unlock flow with that file.
+function renderPortable(el, onPick) { }

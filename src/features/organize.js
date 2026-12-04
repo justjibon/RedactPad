@@ -3,13 +3,14 @@
    board drag-reorder and emoji. Also owns in renderer.js: renderShell, renderNav, renderCards, cardMenu, showBoardForm, showBoardManager. */
 
 // Switch what the main area shows. v = {type:"board", id?} | {type:"smart", id:"pinned"|"recent"|"attachments"|"due"|"trash"} | {type:"tag", tag}
-function setView(v) {
+function setView(v) { // fallback until organize.js lands: boards render as in 1.3, the Trash list through renderTrashView
   view = v.type === "board" ? { type: "board" } : v;
   if (v.type === "board" && v.id) boardId = v.id;
   search = ""; const s = $("#search"); if (s) s.value = "";
   renderNav(); renderCards(true);
+  if (view.type === "smart" && view.id === "trash") renderTrashView($("#content"));
 }
-// Card panel: due date + tags (view mode, into #info) and the tag + date inputs (edit mode, into #opts).
+// Card panel: the #info row in both modes — view: due pill + tag chips; edit: Due date input + Clear and the Tags input.
 function wireCardInfo(ctx) { }
 // Ctrl+K (no dialog open): jump to any card or board.
 function openSwitcher() { }

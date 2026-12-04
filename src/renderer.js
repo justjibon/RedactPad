@@ -7,18 +7,36 @@ const COLORS = [["Black", "#000000"], ["Red", "#FF0000"], ["Green", "#00FF00"], 
 const BOARD_COLORS = ["#d7a15f", "#7fa5d9", "#6652b5", "#4fb286", "#e57c84", "#b58ad9", "#e6c34a", "#6fb7c9"];
 const DEFAULT_SETTINGS = {
   theme: "system", autoLockMin: 5, lockOnMinimize: true, privacy: false, blurOnBlur: false, protect: false, clipClear: 20, sort: "manual",
-  lockOnSleep: true, panicKey: "", totp: false, formatted: true, dueSoonDays: 30
+  lockOnSleep: true, panicKey: "", totp: false, formatted: true, dueSoonDays: 30,
+  dueToastDay: "",       // "YYYY-MM-DD": last day the due-soon toast was shown
+  attachInfoSeen: false  // the one-time "attachments live in a folder next to your vault" dialog was shown
 };
 const PANIC_KEYS = ["", "CommandOrControl+Shift+F12", "CommandOrControl+Shift+F9"];
 const DUE_SOON_CHOICES = [7, 14, 30, 60];
-// Card templates (fields.js fills in their fields); the icon also marks the card's tile.
-const TEMPLATE_META = {
-  login: { label: "Login", icon: "key", color: "#56B4E9" },
-  card: { label: "Bank card", icon: "creditCard", color: "#E69F00" },
-  wifi: { label: "Wi-Fi", icon: "wifi", color: "#808080" },
-  id: { label: "ID / passport", icon: "idCard", color: "#FFFF00" },
-  license: { label: "License key", icon: "ticket", color: "#6652b5" }
+// Card templates (spec section 1). The icon also marks the card's tile; templateFields() makes the fields of a new card.
+const TEMPLATES = {
+  login: { label: "Login", icon: "key", color: "#56B4E9", fields: [
+    { key: "username", label: "Username", type: "text" }, { key: "password", label: "Password", type: "password" },
+    { key: "url", label: "Website", type: "url" }, { key: "totp", label: "2FA secret", type: "totp", needsTotp: true }] },
+  card: { label: "Bank card", icon: "creditCard", color: "#E69F00", fields: [
+    { key: "holder", label: "Name on card", type: "text" }, { key: "cardnumber", label: "Card number", type: "secret" },
+    { key: "expiry", label: "Expiry", type: "month" }, { key: "cvv", label: "CVV", type: "secret" },
+    { key: "pin", label: "PIN", type: "secret" }, { key: "bank", label: "Bank", type: "text" }] },
+  wifi: { label: "Wi-Fi", icon: "wifi", color: "#808080", fields: [
+    { key: "ssid", label: "Network name", type: "text" }, { key: "password", label: "Password", type: "password" },
+    { key: "security", label: "Security", type: "text", placeholder: "WPA2 / WPA3" }] },
+  id: { label: "ID / passport", icon: "idCard", color: "#FFFF00", fields: [
+    { key: "fullname", label: "Full name", type: "text" }, { key: "docnumber", label: "Document number", type: "secret" },
+    { key: "country", label: "Issuing country", type: "text" }, { key: "issued", label: "Issued", type: "date" },
+    { key: "expires", label: "Expires", type: "date" }] },
+  license: { label: "License key", icon: "ticket", color: "#6652b5", fields: [
+    { key: "product", label: "Product", type: "text" }, { key: "licensekey", label: "License key", type: "secret" },
+    { key: "email", label: "Registered email", type: "email" }, { key: "purchased", label: "Purchased", type: "date" },
+    { key: "order", label: "Order number", type: "text" }] }
 };
+// Fresh, empty fields for template t (new ids, changed 0); 2FA fields only when TOTP is on.
+const templateFields = (t, { totp = false } = {}) => (Object.hasOwn(TEMPLATES, t || "") ? TEMPLATES[t].fields : [])
+  .filter(f => totp || !f.needsTotp).map(f => ({ id: uid(), key: f.key, label: f.label, value: "", type: f.type, changed: 0 }));
 const FIELD_TYPES = ["text", "secret", "password", "url", "email", "date", "month", "number", "totp"];
 const isSecretField = f => f.type === "secret" || f.type === "password" || f.type === "totp"; // never searched, shown or exported by default
 const MAX_ATTACH = 25 * 1048576;
@@ -26,6 +44,14 @@ const MAX_ATTACH = 25 * 1048576;
 let vaultPath = "", data = null, boardId = "", editing = null, search = "";
 let view = { type: "board" }; // what the main area shows: {type:"board"} (the board in boardId) | {type:"smart", id} | {type:"tag", tag}
 let lastActive = Date.now(), lastSaved = null, activeEditor = null, dragId = null;
+let storeName = "", missingAtts = new Set(); // the vault's companion folder ("X files") and attachment ids main couldn't find
+// Session guard: epoch changes on every lock and unlock. Code that awaits a bridge call or a timer and then touches `data`
+// captures `const e = epoch` first and stops when !live(e). Timers/listeners outside a card panel register a cleanup with onLock(fn).
+let epoch = 0;
+const live = e => e === epoch && !!data;
+const lockCallbacks = new Set();
+const onLock = fn => { lockCallbacks.add(fn); return () => lockCallbacks.delete(fn); };
+function runLockCallbacks() { const all = [...lockCallbacks]; lockCallbacks.clear(); all.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); }
 
 /* ---------- utils ---------- */
 const uid = () => crypto.randomUUID();
@@ -35,7 +61,11 @@ const blank = () => ({ id: uid(), title: "", body: "", color: "#6652b5", pinned:
 const newBoard = (name, extra = {}) => ({ id: uid(), name, description: "", color: "#6652b5", emoji: "", cards: [], ...extra });
 const starter = () => [newBoard("Finance", { color: "#d7a15f" }), newBoard("Social", { color: "#7fa5d9" })];
 const hhmm = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const fmtDate = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+// fmtDate: a calendar date ("Mar 12, 2027") from "YYYY-MM-DD" (local day), a Date or ms. fmtDateTime adds the time.
+const toDate = v => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(+v.slice(0, 4), +v.slice(5, 7) - 1, +v.slice(8, 10)) : new Date(v));
+const fmtDate = v => toDate(v).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+const fmtDateTime = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; // local "YYYY-MM-DD"
 const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB";
 const words = s => (s.trim().match(/\S+/g) || []).length;
 const ago = t => { const m = Math.floor((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"; };
@@ -122,11 +152,15 @@ function validDue(s) { // "YYYY-MM-DD", a real local calendar date
   const [y, m, d] = s.split("-").map(Number), t = new Date(y, m - 1, d);
   return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d;
 }
-function normTags(list) {
+// Tags: no whitespace or commas (spaces become hyphens, commas are dropped), no leading "#", 1..32 chars.
+function normTag(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/,/g, "").trim().replace(/^#+/, "").trim().replace(/\s+/g, "-").slice(0, 32);
+}
+function normTags(list) { // max 20 per card, unique case-insensitively (first spelling wins)
   const seen = new Set(), out = [];
   for (const raw of Array.isArray(list) ? list : []) {
-    if (typeof raw !== "string") continue;
-    const t = raw.replace(/[,\n\r\t]/g, " ").replace(/^[\s#]+/, "").replace(/\s+/g, " ").trim().slice(0, 32).trim();
+    const t = normTag(raw);
     if (!t || seen.has(t.toLowerCase())) continue;
     seen.add(t.toLowerCase()); out.push(t);
     if (out.length >= 20) break;
@@ -134,17 +168,17 @@ function normTags(list) {
   return out;
 }
 const normFields = (list, changed) => (Array.isArray(list) ? list : []).filter(obj).slice(0, 64).map(f => ({
-  ...f, id: str(f.id, 64) || uid(), label: str(f.label, 64), value: str(f.value, 1e5),
-  type: FIELD_TYPES.includes(f.type) ? f.type : "text", changed: num(f.changed, changed)
+  ...f, id: str(f.id, 64) || uid(), key: typeof f.key === "string" && /^[a-z]{1,20}$/.test(f.key) ? f.key : "",
+  label: str(f.label, 64), value: str(f.value, 10000), type: FIELD_TYPES.includes(f.type) ? f.type : "text", changed: num(f.changed, changed)
 }));
 const normAtts = list => (Array.isArray(list) ? list : []).filter(obj).map(a => ({
-  ...a, name: str(a.name, 255) || "file", mime: str(a.mime, 127) || "application/octet-stream",
+  ...a, ...(a.id != null ? { id: str(a.id, 64) } : {}), name: str(a.name, 255) || "file", mime: str(a.mime, 127) || "application/octet-stream",
   size: num(a.size, typeof a.data === "string" ? Math.floor(a.data.length * 0.75) : 0)
 }));
 function normContent(c, updated) { // the editable part of a card (also used for history versions and drafts)
   return {
     title: str(c.title), body: str(c.body), color: HEX.test(c.color) ? c.color : "#6652b5",
-    template: typeof c.template === "string" && Object.hasOwn(TEMPLATE_META, c.template) ? c.template : "",
+    template: typeof c.template === "string" && Object.hasOwn(TEMPLATES, c.template) ? c.template : "",
     fields: normFields(c.fields, updated), tags: normTags(c.tags), due: validDue(c.due) ? c.due : "",
     attachments: normAtts(c.attachments)
   };
@@ -161,6 +195,12 @@ const normBoard = b => ({
   color: HEX.test(b.color) ? b.color : "#6652b5", emoji: typeof b.emoji === "string" && b.emoji.trim().length <= 16 ? b.emoji.trim() : "",
   cards: (Array.isArray(b.cards) ? b.cards : []).filter(obj).map(normCard)
 });
+const DRAFT_KEY = /^(new:)?[\w-]{1,64}$/;
+function normDraft(d, key, now) { // null when invalid
+  key = typeof key === "string" ? key : d?.key;
+  if (typeof key !== "string" || !DRAFT_KEY.test(key) || !obj(d) || !obj(d.card)) return null;
+  return { ...d, key, cardId: str(d.cardId, 64), boardId: str(d.boardId, 64), at: num(d.at, now), card: { ...normContent(d.card, now), pinned: !!d.card.pinned } };
+}
 function normSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(obj(raw) ? raw : {}) };
   if (!["system", "light", "dark"].includes(s.theme)) s.theme = "system";
@@ -169,7 +209,8 @@ function normSettings(raw) {
   if (!(num(s.clipClear, -1) >= 0)) s.clipClear = DEFAULT_SETTINGS.clipClear;
   if (!PANIC_KEYS.includes(s.panicKey)) s.panicKey = "";
   if (!DUE_SOON_CHOICES.includes(s.dueSoonDays)) s.dueSoonDays = DEFAULT_SETTINGS.dueSoonDays;
-  for (const k of ["lockOnMinimize", "privacy", "blurOnBlur", "protect", "lockOnSleep", "totp", "formatted"]) s[k] = !!s[k];
+  if (!validDue(s.dueToastDay)) s.dueToastDay = "";
+  for (const k of ["lockOnMinimize", "privacy", "blurOnBlur", "protect", "lockOnSleep", "totp", "formatted", "attachInfoSeen"]) s[k] = !!s[k];
   return s;
 }
 function normalize(v) {
@@ -180,18 +221,18 @@ function normalize(v) {
   const boards = (Array.isArray(v.boards) ? v.boards : []).filter(obj).map(normBoard);
   boards.forEach(b => { unique(b); b.cards.forEach(unique); });
   if (!boards.length) boards.push(newBoard("My board"));
+  const index = t => Math.max(0, Math.floor(num(t.index, 0)));
+  const drafts = list => (Array.isArray(list) ? list : []).map(d => normDraft(d, d?.key, now)).filter(Boolean);
   const trash = (Array.isArray(v.trash) ? v.trash : []).filter(obj).map(t => {
-    const base = { ...t, id: str(t.id, 64) || uid(), deletedAt: num(t.deletedAt, now) };
+    if (t.kind !== "card" && t.kind !== "board") return t; // unknown kinds (a newer version's) are kept untouched
+    const base = { ...t, id: str(t.id, 64) || uid(), deletedAt: num(t.deletedAt, now), index: index(t), drafts: drafts(t.drafts) };
     if (t.kind === "card" && obj(t.card)) return { ...base, card: unique(normCard(t.card)), boardId: str(t.boardId, 64), boardName: str(t.boardName, 200) };
-    if (t.kind === "board" && obj(t.board)) { const b = unique(normBoard(t.board)); b.cards.forEach(unique); return { ...base, board: b, index: Math.max(0, Math.floor(num(t.index, 0))) }; }
+    if (t.kind === "board" && obj(t.board)) { const b = unique(normBoard(t.board)); b.cards.forEach(unique); return { ...base, board: b }; }
     return null;
   }).filter(Boolean);
-  const drafts = {};
-  for (const [key, d] of Object.entries(obj(v.drafts) ? v.drafts : {})) {
-    if (!/^(new:)?[\w-]{1,64}$/.test(key) || !obj(d) || !obj(d.card)) continue;
-    drafts[key] = { ...d, key, cardId: str(d.cardId, 64), boardId: str(d.boardId, 64), at: num(d.at, now), card: { ...normContent(d.card, now), pinned: !!d.card.pinned } };
-  }
-  return { ...v, boards, settings: normSettings(v.settings), trash, drafts };
+  const draftMap = {};
+  for (const [key, d] of Object.entries(obj(v.drafts) ? v.drafts : {})) { const n = normDraft(d, key, now); if (n) draftMap[key] = n; }
+  return { ...v, boards, settings: normSettings(v.settings), trash, drafts: draftMap };
 }
 function board() {
   let b = data.boards.find(x => x.id === boardId);
@@ -203,10 +244,14 @@ function board() {
 // The text that search, smart lists and the quick switcher look at. Values of secret fields are never included.
 const cardText = (c, bd) => [c.title, c.body, bd?.name || "", ...c.tags.map(t => "#" + t), ...c.fields.flatMap(f => isSecretField(f) ? [f.label] : [f.label, f.value])].join("\n");
 const sameTag = (a, b) => a.toLowerCase() === b.toLowerCase();
-function allTags() { // [{tag, count}] across all boards, A→Z (first spelling wins)
+function allTags() { // [{tag, count}] across all live cards, grouped case-insensitively, shown in the most-used spelling, A→Z
   const m = new Map();
-  for (const b of data.boards) for (const c of b.cards) for (const t of c.tags) { const k = t.toLowerCase(), e = m.get(k); if (e) e.count++; else m.set(k, { tag: t, count: 1 }); }
-  return [...m.values()].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" }));
+  for (const b of data.boards) for (const c of b.cards) for (const t of c.tags) {
+    const k = t.toLowerCase(), e = m.get(k) || m.set(k, { count: 0, spellings: new Map() }).get(k);
+    e.count++; e.spellings.set(t, (e.spellings.get(t) || 0) + 1);
+  }
+  return [...m.values()].map(e => ({ tag: [...e.spellings].reduce((best, x) => (x[1] > best[1] ? x : best))[0], count: e.count }))
+    .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" }));
 }
 function dueInfo(due) { // null, or {date, days (negative = overdue), overdue, soon}
   if (!validDue(due)) return null;
@@ -214,44 +259,154 @@ function dueInfo(due) { // null, or {date, days (negative = overdue), overdue, s
   const days = Math.round((date - today) / 864e5); // round: DST days are 23/25 hours long
   return { date, days, overdue: days < 0, soon: days >= 0 && days <= S().dueSoonDays };
 }
-const fmtDay = d => d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
-const templateIcon = t => (Object.hasOwn(TEMPLATE_META, t || "") ? TEMPLATE_META[t].icon : "");
+const fmtDay = d => fmtDate(d); // Date → "Mar 12, 2027" (same as fmtDate)
+const templateIcon = t => (Object.hasOwn(TEMPLATES, t || "") ? TEMPLATES[t].icon : "");
 const allCards = () => data.boards.flatMap(b => b.cards.map(c => ({ c, b }))); // live cards only (trash is separate)
 const S = () => data?.settings || DEFAULT_SETTINGS;
 
-let saveChain = Promise.resolve({ ok: true });
-function save() {
-  saveChain = saveChain.then(() => window.atlas.saveVault(data)).then(r => {
-    if (r?.ok) { lastSaved = r.at; const el = $("#savedat"); if (el) { el.textContent = "Saved " + hhmm(lastSaved); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } }
-    return r;
-  }).catch(e => ({ ok: false, error: e?.message || String(e) }));
-  return saveChain;
+/* ---------- redaction (single source of truth for ||hidden text||) ----------
+   ||inner|| on one line; inner starts and ends with a non-space and may be intraword; \| escapes a pipe (\\ a backslash). */
+function redactRanges(text) { // → [[start, end, innerStart, innerEnd]], in order, linear time
+  const s = String(text ?? ""), n = s.length, out = [];
+  for (let i = 0; i < n;) {
+    let eol = s.indexOf("\n", i); if (eol < 0) eol = n;
+    const pipes = []; // unescaped "||" pairs on this line, left to right
+    for (let k = i; k < eol - 1; k++) {
+      if (s[k] === "\\" && (s[k + 1] === "|" || s[k + 1] === "\\")) { k++; continue; }
+      if (s[k] === "|" && s[k + 1] === "|") { pipes.push(k); k++; }
+    }
+    for (let p = 0; p < pipes.length;) {
+      const open = pipes[p], inner = open + 2;
+      if (inner >= eol || /\s/.test(s[inner])) { p++; continue; }
+      let q = p + 1;
+      while (q < pipes.length && !(pipes[q] > inner && !/\s/.test(s[pipes[q] - 1]))) q++;
+      if (q >= pipes.length) break; // no closer for this opener, so none for any later one on this line either
+      out.push([open, pipes[q] + 2, inner, pipes[q]]); p = q + 1;
+    }
+    i = eol + 1;
+  }
+  return out;
+}
+// The text with every redaction replaced (copy: "[redacted]", export blackout: "██████").
+function stripRedactions(text, replacement = "[redacted]") {
+  const s = String(text ?? ""); let out = "", at = 0;
+  for (const [a, b] of redactRanges(s)) { out += s.slice(at, a) + replacement; at = b; }
+  return out + s.slice(at);
+}
+
+/* ---------- saving ----------
+   save(opts) coalesces: at most one save in flight plus one pending. A request made while a save runs joins the pending one,
+   so every caller's promise resolves with the result of the save that included its changes. Failures show the sticky save
+   banner (no toast storm); the next successful save clears it. opts: {quiet} skips the "Saved" flash, {force} skips the conflict check. */
+let saveRun = null, savePending = null, saveFailed = null, saveClosed = false;
+function save(opts = {}) {
+  if (!data || saveClosed) return Promise.resolve({ ok: false, code: "locked", error: "The vault is locked." });
+  if (!saveRun) return (saveRun = runSave(opts));
+  if (savePending) { savePending.quiet = savePending.quiet && !!opts.quiet; savePending.force = savePending.force || !!opts.force; return savePending.promise; }
+  const p = savePending = { quiet: !!opts.quiet, force: !!opts.force };
+  const next = () => { savePending = null; saveRun = null; return save(p); };
+  p.promise = saveRun.then(next, next);
+  return p.promise;
+}
+async function runSave({ quiet = false, force = false }) {
+  const e = epoch;
+  let r;
+  try {
+    if (saveFailed?.code === "conflict" && !force) r = saveFailed; // saving is paused until the user chooses Overwrite or Lock and reload
+    else r = await window.atlas.saveVault(data, force ? { force: true } : undefined);
+  } catch (err) { r = { ok: false, error: err?.message || String(err) }; }
+  r = r || { ok: false, error: "unknown error" };
+  if (saveRun && savePending == null) saveRun = null; // nothing queued behind this one
+  if (e !== epoch) return r; // locked meanwhile: leave the UI alone
+  if (r.ok) {
+    lastSaved = r.at || Date.now(); saveFailed = null; hideBanner("save");
+    const el = $("#savedat");
+    if (el) { el.textContent = "Saved " + hhmm(lastSaved); if (!quiet) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); } }
+  } else if (r.code !== "locked") { saveFailed = r; showSaveBanner(r); }
+  return r;
+}
+function showSaveBanner(r) {
+  const retry = { label: "Retry", run: () => persist("Changes saved") };
+  if (r.code === "conflict") showBanner("save", { kind: "error", text: "This vault was changed by another copy of RedactPad. Saving is paused so nothing is overwritten.", actions: [
+    { label: "Overwrite", run: () => save({ force: true }).then(x => { if (x.ok) toast("Changes saved"); }) },
+    { label: "Lock and reload", run: () => lock("manual", { discard: true }) }] });
+  else if (r.code === "missing-drive") showBanner("save", { kind: "error", text: "Can't save: the vault's drive or folder isn't available.", actions: [retry,
+    { label: "Locate vault…", run: async () => { const e = epoch, l = await window.atlas.locateVault(); if (!live(e)) return; if (l?.ok) persist("Changes saved"); else if (!l?.canceled) toast(l?.error || "That isn't this vault.", "error"); } }] });
+  else showBanner("save", { kind: "error", text: "Can't save: " + (r.error || "unknown error"), actions: [retry] });
 }
 async function persist(msg) {
   const r = await save();
-  if (!r?.ok) toast("Could not save: " + (r?.error || "unknown error"), "error");
-  else if (msg) toast(msg);
-  return r?.ok;
+  if (r?.ok && msg) toast(msg);
+  return !!r?.ok;
 }
 
+/* ---------- banners ----------
+   showBanner(id, {kind: "warn"|"error"|"info", text, actions: [{label, run}], dismissible, onDismiss}) / hideBanner(id).
+   Rendered by renderBanners() into #banners at the top of the main content (renderShell keeps the container and calls it);
+   kept across re-renders, cleared on lock. Ids in use: save, missing (core), drafts (history.js). */
+const banners = new Map();
+function showBanner(id, opts) { banners.set(id, { kind: "info", actions: [], ...opts }); renderBanners(); }
+function hideBanner(id) { if (banners.delete(id)) renderBanners(); }
+function renderBanners() {
+  const el = $("#banners"); if (!el) return;
+  const focused = el.contains(document.activeElement) ? document.activeElement.dataset.bfocus : null;
+  el.innerHTML = [...banners].map(([id, b]) => `<div class="banner ${esc(b.kind)}" role="${b.kind === "error" ? "alert" : "status"}" data-banner="${esc(id)}">${ico(b.kind === "info" ? "info" : "alert")}<span class="banner-text">${esc(b.text)}</span><span class="banner-actions">${(b.actions || []).map((a, i) => `<button type="button" class="banner-btn" data-ba="${i}" data-bfocus="${esc(id)}:${i}">${esc(a.label)}</button>`).join("")}${b.dismissible ? `<button type="button" class="icon-btn banner-x" data-bx data-bfocus="${esc(id)}:x" aria-label="Dismiss" title="Dismiss">${ico("x")}</button>` : ""}</span></div>`).join("");
+  el.querySelectorAll("[data-banner]").forEach(row => {
+    const id = row.dataset.banner, b = banners.get(id);
+    row.querySelectorAll("[data-ba]").forEach(btn => btn.onclick = () => b.actions[+btn.dataset.ba].run());
+    const x = row.querySelector("[data-bx]"); if (x) x.onclick = () => { hideBanner(id); b.onDismiss?.(); };
+  });
+  if (focused) el.querySelector(`[data-bfocus="${CSS.escape(focused)}"]`)?.focus();
+}
+
+/* ---------- shared helpers ---------- */
+const strengthLabel = score => (score < 40 ? "Weak" : score < 65 ? "Fair" : score < 85 ? "Good" : "Strong");
+// Copy a password, code or other secret: always cleared after clipClear seconds, at most 30 (30 when "Never").
+async function copySecret(value, label = "") {
+  const sec = Math.min(S().clipClear || 30, 30);
+  const ok = await window.atlas.copyText(String(value ?? ""), sec);
+  if (ok === false) { toast("Could not copy.", "error"); return false; }
+  toast(`Copied${label ? " " + label : ""} · clipboard clears in ${sec}s`);
+  return true;
+}
+// Progress events from main (op: upgrade | adopt | export | restore). watchProgress(op, fn({done, total})) → unsubscribe.
+const progressWatchers = new Set();
+function watchProgress(op, fn) { const w = { op, fn }; progressWatchers.add(w); return () => progressWatchers.delete(w); }
+function onProgressEvent(p) { progressWatchers.forEach(w => { if (!w.op || w.op === p?.op) w.fn(p); }); }
+const pct = p => (p?.total ? Math.min(100, Math.round((p.done / p.total) * 100)) : 0);
+
 /* ---------- toast / layers ---------- */
-// toast(text, kind, {action: {label, run}, ms}) — a toast with an action (e.g. Undo) stays 8 s, pauses while hovered,
-// and takes clicks. Returns {el, dismiss}.
+// toast(text, kind, {action: {label, run}, ms}) — a toast with an action (e.g. Undo) stays 8 s, pauses while hovered or focused,
+// and takes clicks; F6 moves focus to the newest action toast and back. Returns {el, dismiss}.
+let toastReturn = null; // where F6 / Esc / the action sends focus back to
 function toast(text, kind = "ok", { action, ms } = {}) {
   const t = document.createElement("div"); t.className = "toast " + kind + (action ? " has-action" : "");
   t.setAttribute("role", kind === "error" ? "alert" : "status");
   t.innerHTML = ico(kind === "error" ? "x" : kind === "info" ? "info" : "check") + `<span>${esc(text)}</span>` + (action ? `<button type="button" class="toast-action">${esc(action.label)}</button>` : "");
   $("#toasts").appendChild(t);
-  let timer = 0;
-  const dismiss = () => { clearTimeout(timer); if (t.classList.contains("out")) return; t.classList.add("out"); setTimeout(() => t.remove(), 220); };
-  const arm = () => { clearTimeout(timer); timer = setTimeout(dismiss, ms || (action ? 8000 : kind === "error" ? 5000 : 2200)); };
+  let timer = 0, hover = false, focus = false;
+  const back = () => { if (t.contains(document.activeElement)) { const r = toastReturn; toastReturn = null; if (r && document.contains(r)) r.focus({ preventScroll: true }); else document.activeElement.blur(); } };
+  const dismiss = () => { clearTimeout(timer); if (t.classList.contains("out")) return; back(); t.classList.add("out"); setTimeout(() => t.remove(), 220); };
+  const arm = () => { clearTimeout(timer); if (!hover && !focus) timer = setTimeout(dismiss, ms || (action ? 8000 : kind === "error" ? 5000 : 2200)); };
   if (action) {
-    t.querySelector(".toast-action").onclick = () => { dismiss(); action.run(); };
-    t.addEventListener("pointerenter", () => clearTimeout(timer));
-    t.addEventListener("pointerleave", arm);
+    const btn = t.querySelector(".toast-action");
+    btn.onclick = () => { dismiss(); action.run(); };
+    btn.addEventListener("keydown", e => { if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); back(); } });
+    t.addEventListener("pointerenter", () => { hover = true; clearTimeout(timer); });
+    t.addEventListener("pointerleave", () => { hover = false; arm(); });
+    t.addEventListener("focusin", () => { focus = true; clearTimeout(timer); });
+    t.addEventListener("focusout", () => { focus = false; arm(); });
   }
   arm();
   return { el: t, dismiss };
+}
+// F6: focus the newest action toast; F6 again (or Esc) goes back to where you were.
+function toggleToastFocus() {
+  const box = $("#toasts");
+  if (box.contains(document.activeElement)) { const r = toastReturn; toastReturn = null; if (r && document.contains(r)) r.focus({ preventScroll: true }); else document.activeElement.blur(); return true; }
+  const btn = [...box.querySelectorAll(".toast.has-action:not(.out) .toast-action")].at(-1);
+  if (!btn) return false;
+  toastReturn = document.activeElement; btn.focus(); return true;
 }
 const layers = [];
 function openLayer(el, { dismiss, onClose } = {}) {
@@ -275,53 +430,81 @@ function trapTab(e) {
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
-function modal(html, { cls = "", wide = false, dismiss } = {}) {
+// dialogCls goes on the <section> before it is shown, so the size is right from the first frame.
+function modal(html, { cls = "", wide = false, dialogCls = "", dismiss } = {}) {
   const wrap = document.createElement("div"); wrap.className = "modal center " + cls;
-  wrap.innerHTML = `<section class="dialog ${wide ? "wide" : ""}" role="dialog" aria-modal="true">${html}</section>`;
+  wrap.innerHTML = `<section class="dialog ${wide ? "wide" : ""} ${dialogCls}" role="dialog" aria-modal="true">${html}</section>`;
   const layer = openLayer(wrap, { dismiss });
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
-  const first = wrap.querySelector("input,textarea"); (first || wrap.querySelector("button"))?.focus();
+  const first = wrap.querySelector("input,textarea"); (first || wrap.querySelector("button"))?.focus({ preventScroll: true }); // a dialog that overflows opens at its top
   return wrap;
 }
-function askToConfirm({ title, message, confirmLabel = "Delete", danger = true }) {
+// askToConfirm({title, text, confirmLabel, danger, html}) → Promise<bool>. danger:false gives a neutral (primary) button;
+// html (trusted markup built with esc()) replaces the text paragraph.
+function askToConfirm({ title, text, message, confirmLabel = "Delete", danger = true, html }) {
   return new Promise(resolve => {
-    const wrap = document.createElement("div"); wrap.className = "modal center"; wrap.style.zIndex = 200;
-    wrap.innerHTML = `<section class="confirm-dialog" role="alertdialog" aria-modal="true"><h2>${esc(title)}</h2><p>${esc(message)}</p><div class="confirm-actions"><button type="button" class="secondary" data-c="0">Cancel</button><button type="button" class="${danger ? "confirm-delete" : "primary"}" data-c="1">${esc(confirmLabel)}</button></div></section>`;
+    const wrap = document.createElement("div"); wrap.className = "modal center confirm";
+    wrap.innerHTML = `<section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cfm-t" aria-describedby="cfm-d"><h2 id="cfm-t">${esc(title)}</h2><div id="cfm-d">${html ?? `<p>${esc(text ?? message ?? "")}</p>`}</div><div class="confirm-actions"><button type="button" class="secondary" data-c="0">Cancel</button><button type="button" class="${danger ? "confirm-delete" : "primary"}" data-c="1">${esc(confirmLabel)}</button></div></section>`;
     let done = false;
     const finish = v => { if (done) return; done = true; closeLayer(wrap); resolve(v); };
     openLayer(wrap, { dismiss: () => finish(false) });
     wrap.querySelector('[data-c="0"]').onclick = () => finish(false);
     wrap.querySelector('[data-c="1"]').onclick = () => finish(true);
     wrap.addEventListener("mousedown", e => { if (e.target === wrap) finish(false); });
-    wrap.querySelector('[data-c="0"]').focus(); // Enter never confirms a delete by accident
+    wrap.querySelector('[data-c="0"]').focus(); // Enter never confirms (a delete, opening a link) by accident
   });
 }
+// showMenu(items, x, y, anchor): items are "-" | {head} | {label, icon, run, danger, disabled, title}. Fixed position, z 10000.
 function showMenu(items, x, y, anchor) {
   document.querySelectorAll(".board-menu").forEach(m => m.remove());
   const menu = document.createElement("div"); menu.className = "board-menu"; menu.setAttribute("role", "menu");
-  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head">${esc(it.head)}</div>` : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? "menu-danger" : ""}">${it.icon ? ico(it.icon) : ""}${esc(it.label)}</button>`).join("");
+  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head" role="presentation">${esc(it.head)}</div>` : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? "menu-danger" : ""}" ${it.disabled ? `disabled aria-disabled="true"` : ""} ${it.title ? `title="${esc(it.title)}"` : ""}>${it.icon ? ico(it.icon) : ""}${esc(it.label)}</button>`).join("");
   document.body.appendChild(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
-  const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc2, true); };
+  const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", keys, true); };
   const away = e => { if (!menu.contains(e.target)) close(); };
-  const esc2 = e => { if (e.key === "Escape") { e.stopPropagation(); close(); anchor?.focus?.(); } };
+  const keys = e => {
+    if (e.key === "Escape") { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); e.stopPropagation(); close(); anchor?.focus?.(); return; }
+    if (e.key === "Tab") { close(); return; }
+    const btns = [...menu.querySelectorAll("button:not([disabled])")], i = btns.indexOf(document.activeElement);
+    const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: btns.length - 1 }[e.key];
+    if (go != null && btns.length) { e.preventDefault(); e.stopPropagation(); btns[(go + btns.length) % btns.length].focus(); }
+  };
   menu.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { close(); items[+b.dataset.i].run(); });
-  setTimeout(() => { document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", esc2, true); }, 0);
-  menu.querySelector("button")?.focus();
+  document.addEventListener("keydown", keys, true);
+  setTimeout(() => document.addEventListener("pointerdown", away, true), 0); // not the click that opened the menu
+  menu.querySelector("button:not([disabled])")?.focus();
 }
 
 /* ---------- links (F10) ----------
-   Links in notes and fields never open without asking, and only web and email links are allowed (main checks again). */
-function safeUrl(s) { try { const u = new URL(String(s ?? "").trim()); return ["http:", "https:", "mailto:"].includes(u.protocol) ? u.href : null; } catch { return null; } }
+   Links in notes and fields never open without asking, and only web and email links are allowed (main checks again).
+   safeUrl(raw) → the normalized href, or null: ≤ 2048 chars, no control characters, http/https with a hostname and no
+   user/password, or mailto rebuilt with only to/subject/body/cc. */
+function safeUrl(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s || s.length > 2048 || /[\u0000-\u001f\u007f-\u009f]/.test(s)) return null;
+  let u; try { u = new URL(s); } catch { return null; }
+  if (u.protocol === "http:" || u.protocol === "https:") return u.hostname && !u.username && !u.password && u.href.length <= 2048 ? u.href : null;
+  if (u.protocol !== "mailto:") return null;
+  let to; try { to = decodeURIComponent(u.pathname); } catch { return null; }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(to)) return null;
+  const keep = [], seen = new Set();
+  for (const [k, v] of u.searchParams) { const key = k.toLowerCase(); if (["subject", "body", "cc"].includes(key) && !seen.has(key)) { seen.add(key); keep.push(key + "=" + encodeURIComponent(v)); } }
+  const href = "mailto:" + encodeURI(to).replace(/[?#]/g, encodeURIComponent) + (keep.length ? "?" + keep.join("&") : "");
+  return href.length <= 2048 ? href : null;
+}
+const midTrunc = (s, max = 120) => (s.length <= max ? s : s.slice(0, Math.ceil(max * 0.6)) + "…" + s.slice(-Math.floor(max * 0.4)));
 async function openExternal(url) {
   const href = safeUrl(url);
   if (!href) { toast("Only web and email links can be opened.", "error"); return false; }
-  if (!await askToConfirm({ title: "Open this link in your browser?", message: href, confirmLabel: "Open", danger: false })) return false;
+  const u = new URL(href), host = u.protocol === "mailto:" ? decodeURIComponent(u.pathname) || "Email" : u.host;
+  const html = `<p class="link-host"><b>${esc(host)}</b></p><p class="link-url" title="${esc(href)}">${esc(midTrunc(href))}</p>`;
+  if (!await askToConfirm({ title: "Open link", html, confirmLabel: "Open", danger: false })) return false;
   const ok = await window.atlas.openLink(href);
   if (!ok) toast("Could not open the link.", "error");
-  return ok;
+  return !!ok;
 }
 
 /* ---------- settings application ---------- */
@@ -338,11 +521,18 @@ function applySettings() {
 }
 function setSetting(k, v) { data.settings[k] = v; applySettings(); persist(); if (k === "lockOnSleep" || k === "panicKey") syncLockOptions(); }
 // F4: main locks on sleep / screen lock and owns the global panic hotkey; it learns the settings after every unlock and change.
+// If the hotkey is taken, the choice is kept (retried after the next unlock) and Settings shows a warning under the row.
+let panicWarning = "";
+const keyLabel = k => k.replace("CommandOrControl", MOD);
 async function syncLockOptions() {
   if (!data) return;
-  const want = S().panicKey;
+  const e = epoch, want = S().panicKey;
   const r = await window.atlas.setLockOptions({ lockOnSleep: S().lockOnSleep, panicKey: want });
-  if (want && data && r?.panicKey !== want) toast(r?.error || "Couldn't set the panic hotkey. Another app may be using it.", "error");
+  if (!live(e)) return;
+  const was = panicWarning;
+  panicWarning = want && r?.panicKey !== want ? `${keyLabel(want)} is used by another app, so the panic hotkey is off.` : "";
+  const w = document.querySelector("#panicwarn"); if (w) w.textContent = panicWarning;
+  if (panicWarning && panicWarning !== was) toast(panicWarning, "error");
 }
 
 /* ---------- shell + rendering ---------- */
@@ -375,21 +565,23 @@ function renderShell() {
         <button class="icon-btn" id="privacyBtn" aria-label="Toggle privacy mode" title="Privacy mode — blur card titles (${MOD}+Shift+H)">${ico("eye")}</button>
       </div>
     </header>
+    <div class="banners" id="banners"></div>
     <div class="scroller"><section class="content" id="content"></section></div>
   </main></div>`;
   $("#addboard").onclick = () => showBoardForm();
   $("#settingsBtn").onclick = showSettings;
   $("#brand").onclick = showAbout;
   $("#brand").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showAbout(); } };
-  $("#logout").onclick = () => lock();
+  $("#logout").onclick = () => lock("manual");
   $("#privacyBtn").onclick = () => setSetting("privacy", !S().privacy);
   $("#clearSearch").onclick = () => { search = ""; $("#search").value = ""; $("#search").focus(); renderCards(); };
   $("#search").oninput = e => { search = e.target.value; renderCards(false); };
   renderNav(); renderCards(true);
+  renderBanners(); // keep: the #banners container and this call are a foundation contract
 }
 function renderNav() {
   const b = board();
-  $("#nav").innerHTML = data.boards.map(x => `<div class="board-row"><button class="board ${x.id === b.id ? "active" : ""}" data-board="${esc(x.id)}"><i class="dot" style="background:${esc(x.color)}"></i><span class="boardname">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}">${ico("dots")}</button></div>`).join("");
+  $("#nav").innerHTML = data.boards.map(x => `<div class="board-row"><button class="board ${x.id === b.id ? "active" : ""}" data-board="${esc(x.id)}"><i class="dot" style="background:${esc(x.color)}"></i><span class="boardname pv">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}">${ico("dots")}</button></div>`).join("");
   document.querySelectorAll("[data-board]").forEach(el => el.onclick = () => { if (boardId === el.dataset.board && !search) return; boardId = el.dataset.board; search = ""; const s = $("#search"); if (s) s.value = ""; renderNav(); renderCards(true); });
   document.querySelectorAll("[data-board-menu]").forEach(el => el.onclick = e => {
     e.stopPropagation(); const bd = data.boards.find(x => x.id === el.dataset.boardMenu); const r = el.getBoundingClientRect();
@@ -398,7 +590,7 @@ function renderNav() {
 }
 function renderCards(animate = true) {
   const b = board(), q = search.trim();
-  const crumb = $("#crumb"); if (crumb) crumb.innerHTML = `RedactPad &nbsp;/&nbsp; <b>${esc(q ? "Search" : b.name)}</b>`;
+  const crumb = $("#crumb"); if (crumb) crumb.innerHTML = `RedactPad &nbsp;/&nbsp; <b class="${q ? "" : "pv"}">${esc(q ? "Search" : b.name)}</b>`;
   $("#clearSearch").classList.toggle("hidden", !q); $("#sk").classList.toggle("hidden", !!q);
   $("#privacyBtn").classList.toggle("on", !!S().privacy); $("#privacyBtn").innerHTML = ico(S().privacy ? "eyeOff" : "eye");
   const all = data.boards.flatMap(bd => bd.cards.map(c => ({ ...c, _b: bd })));
@@ -408,8 +600,8 @@ function renderCards(animate = true) {
   const content = $("#content");
   const head = q
     ? `<div class="head"><div><div class="eyebrow">SEARCH</div><h1>Results</h1></div></div><div class="resultinfo">${shown.length} card${shown.length === 1 ? "" : "s"} matching “${esc(q)}” across all boards</div>`
-    : `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1>${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`;
-  const cardsHtml = shown.map((c, i) => `<button class="card ${c.pinned ? "pinned" : ""}" draggable="${manual}" data-card="${esc(c.id)}" data-board="${esc(c._b.id)}" style="background:${esc(c.color)};color:${textOn(c.color)};--i:${animate ? Math.min(i, 24) : 0}" title="Edited ${esc(ago(c.updated))}"><span class="card-badges"><span class="pinmark">${c.pinned ? ico("pin") : ""}</span><span>${c.attachments.length ? ico("clip") + c.attachments.length : ""}</span></span><h2>${highlight(c.title || "Untitled card", q)}</h2>${q ? `<small class="boardtag">${esc(c._b.name)}</small>` : ""}</button>`).join("");
+    : `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1 class="pv">${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`;
+  const cardsHtml = shown.map((c, i) => `<button class="card ${c.pinned ? "pinned" : ""}" draggable="${manual}" data-card="${esc(c.id)}" data-board="${esc(c._b.id)}" style="background:${esc(c.color)};color:${textOn(c.color)};--i:${animate ? Math.min(i, 24) : 0}" title="Edited ${esc(ago(c.updated))}"><span class="card-badges"><span class="pinmark">${c.pinned ? ico("pin") : ""}</span><span>${c.attachments.length ? ico("clip") + c.attachments.length : ""}</span></span><h2 class="pv">${highlight(c.title || "Untitled card", q)}</h2>${q ? `<small class="boardtag pv">${esc(c._b.name)}</small>` : ""}</button>`).join("");
   const empty = !shown.length ? (q
     ? `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>No matches</h2><p>Nothing found for “${esc(q)}”. Try a different word.</p></div>`
     : `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>This board is ready for your notes</h2><p>Create a card to save details, files, and links.</p><button class="primary" id="emptynew">${ico("plus")} Create a card</button></div>`) : "";
@@ -506,33 +698,38 @@ async function removeBoard(bd) {
 }
 
 /* ---------- card editor ----------
-   The card panel. Feature files plug into it through `ctx` (their functions are stubs until each feature lands):
-     fields.js   wireTemplates(ctx) → #tpl (template chips on a new card) · wireFields(ctx) → #fields · cardCopyText(card)
-     notes.js    wireNoteView(ctx) → #noteview (formatted view; returns a find target or null) · wireRedact(ctx) (edit mode)
-     organize.js wireCardInfo(ctx) → #info (due date + tags, view mode) and #opts (tag + date inputs, edit mode)
-     history.js  wireDrafts(ctx) → #notice + #draftchip · writeDraft(ctx) · clearDraft(key) · recordVersion(prev, next) · showHistory(ctx)
-     export.js   showExport(card, format) · showShare(card)
-   The working copy is the global `editing`; a feature that changes it calls ctx.changed(). */
+   The card panel (spec section 0, "Panel ctx protocol" and "Card panel layout"). Same order in both modes:
+     header: dirty dot · board label · find bar · #history · #pin · #copy · #more · #close
+     body:   #notice → #tpl (new cards) → #title → #info → #fields → #tools (edit) → note → card color (edit) → attachments
+     footer: #delete · #meta · #draftchip
+   Feature files plug in through ctx (their functions are stubs until each feature lands); they fill their slot, never this template:
+     view mode: wireCardInfo, wireFields (renders via renderFieldsView), wireNoteView (returns a find target or null), wireDrafts
+     edit/new:  wireTemplates (new only), wireCardInfo, wireFields, wireNoteTools, wireDrafts;  wireFind in both.
+   The working copy is the global `editing`; whoever changes it calls ctx.changed(). An onChange listener patches only its own
+   slot, only when the shown value differs, and never rebuilds an element that has focus. */
+const focusTile = id => { const t = id && document.querySelector(`.card[data-card="${CSS.escape(id)}"]`); if (t) t.focus({ preventScroll: true }); return !!t; };
+const SAVE_FIRST = "Save or cancel your changes first";
 function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   const b = board();
   const found = cardId ? b.cards.find(c => c.id === cardId) : null;
   if (cardId && !found) return;
+  const isNew = !cardId;
   editing = found ? clone(found) : blank();
   const draftKey = opts.draft?.key || (cardId || "new:" + editing.id);
-  const snapshot = () => JSON.stringify([editing.title, editing.body, editing.color, editing.pinned, editing.template, editing.fields.map(f => [f.label, f.value, f.type]), editing.tags, editing.due, editing.attachments.map(a => a.id || a.name + attSize(a))]);
+  const snapshot = () => JSON.stringify([editing.title, editing.body, editing.color, editing.pinned, editing.template, editing.fields.map(f => [f.key, f.label, f.value, f.type]), editing.tags, editing.due, editing.attachments.map(a => a.id || a.name + attSize(a))]);
   const original = snapshot();
   if (opts.draft) Object.assign(editing, clone(opts.draft.card)); // F7: reopened from a recovered draft, so it starts out dirty
   const isDirty = () => !viewOnly && snapshot() !== original;
   const wrap = document.createElement("div"); wrap.className = "modal" + (noAnim ? " no-anim" : "");
   const swatches = COLORS.map(([n, c]) => `<button class="swatch ${editing.color?.toUpperCase() === c.toUpperCase() ? "selected" : ""}" title="${n}" aria-label="${n}" data-color="${c}" style="background:${c}"></button>`).join("");
   wrap.innerHTML = `<section class="panel ${viewOnly ? "viewonly" : ""}" role="dialog" aria-modal="true" aria-label="Card">
-    <header class="paneltop"><small><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i><span class="panellabel">${esc(b.name.toUpperCase())}　·　CARD</span></small>
+    <header class="paneltop"><small><span class="dirty hidden" id="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i><span class="panellabel pv">${esc(b.name.toUpperCase())}</span><span class="panelkind">·　CARD</span></small>
       <div class="cardfind" id="cfwrap" role="search">${ico("search")}<input id="cfind" placeholder="Find in card…" aria-label="Find in this card" autocomplete="off" spellcheck="false"><kbd class="cf-key">${MOD} F</kbd><span class="cf-count" id="cfcount" aria-live="polite"></span><button class="icon-btn" id="cfprev" title="Previous match (Shift+Enter)" aria-label="Previous match">${ico("up")}</button><button class="icon-btn" id="cfnext" title="Next match (Enter)" aria-label="Next match">${ico("down")}</button><button class="icon-btn" id="cfclear" title="Clear (Esc)" aria-label="Clear search">${ico("x")}</button></div>
-      <div class="paneltools"><span class="dirty hidden" id="dirty" title="Unsaved changes"></span>
-        <button class="icon-btn" id="history" title="Version history" aria-label="Version history" ${found?.history.length ? "" : "disabled"}>${ico("history")}</button>
+      <div class="paneltools">
+        <button class="icon-btn ${isNew ? "hidden" : ""}" id="history" title="Version history" aria-label="Version history" ${found?.history.length ? "" : "disabled"}>${ico("history")}</button>
         <button class="icon-btn ${editing.pinned ? "on" : ""}" id="pin" title="Pin to top" aria-label="Pin card" aria-pressed="${editing.pinned}">${ico("pin")}</button>
         <button class="icon-btn" id="copy" title="Copy text (clipboard clears after ${S().clipClear}s)" aria-label="Copy card text">${ico("copy")}</button>
-        <button class="icon-btn" id="more" title="More actions" aria-label="More actions" aria-haspopup="menu">${ico("dots")}</button>
+        <button class="icon-btn ${isNew ? "hidden" : ""}" id="more" title="More actions" aria-label="More actions" aria-haspopup="menu">${ico("dots")}</button>
         <button class="icon-btn" id="close" aria-label="Close">${ico("x")}</button></div></header>
     <div class="panelbody" id="pbody">
       <div class="panel-notice" id="notice"></div>
@@ -540,16 +737,17 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
       <input class="title" id="title" placeholder="Card title…" value="${esc(editing.title)}" ${viewOnly ? "readonly" : ""} aria-label="Card title">
       <div class="cardinfo" id="info"></div>
       <div class="cardfields" id="fields"></div>
+      <div class="cardtools" id="tools"></div>
       <div class="bodywrap"><div class="body-mirror" id="mirror" aria-hidden="true"></div><textarea class="body" id="body" placeholder="Write notes, details, links, or anything to remember…" ${viewOnly ? "readonly" : ""} aria-label="Card notes">${esc(editing.body)}</textarea></div>
       <div class="note-view hidden" id="noteview"></div>
-      <div class="options ${viewOnly ? "hidden" : ""}"><div class="field"><label>Card color</label><div class="swatches">${swatches}</div></div><div class="cardopts" id="opts"></div></div>
+      <div class="options ${viewOnly ? "hidden" : ""}"><div class="field"><label>Card color</label><div class="swatches">${swatches}</div></div></div>
       <section class="attachments" aria-label="Attachments">
         <div class="attachhead"><span>${ico("clip")} Attachments <b class="acount hidden" id="acount"></b></span><button class="attachbtn ${viewOnly ? "hidden" : ""}" id="attach">${ico("plus")} Add files</button></div>
         <div class="files" id="files"></div>
       </section>
     </div>
-    <footer class="panelbottom"><div><button class="danger ${viewOnly || !cardId ? "hidden" : ""}" id="delete">${ico("trash")} Delete</button><span class="meta" id="meta"></span><span class="draftchip" id="draftchip"></span></div>
-      <div><button class="secondary" id="cancel">${viewOnly ? "Close" : "Cancel"}</button>${viewOnly ? `<button class="primary" id="edit">${ico("edit")} Edit card</button>` : `<button class="primary" id="save">${ico("check")} ${cardId ? "Save card" : "Create card"}</button>`}</div></footer>
+    <footer class="panelbottom"><div><button class="danger ${viewOnly || isNew ? "hidden" : ""}" id="delete">${ico("trash")} Delete</button><span class="meta" id="meta"></span><span class="draftchip" id="draftchip"></span></div>
+      <div><button class="secondary" id="cancel">${viewOnly ? "Close" : "Cancel"}</button>${viewOnly ? `<button class="primary" id="edit">${ico("edit")} Edit card</button>` : `<button class="primary" id="save">${ico("check")} ${isNew ? "Create card" : "Save card"}</button>`}</div></footer>
   </section>`;
   const q = s => wrap.querySelector(s);
   const pb = q("#pbody"), ta = q("#body");
@@ -565,27 +763,34 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   let closed = false;
   const cleanups = [];
   const ended = () => { // every way the panel closes ends here once (save, cancel, delete, View → Edit, lock)
-    if (closed) return; closed = true; activeEditor = null; resizeWatch.disconnect();
+    if (closed) return; closed = true; if (activeEditor?.ctx === ctx) activeEditor = null; resizeWatch.disconnect();
     cleanups.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
   };
   // Switching to edit keeps your place: same scroll position and the same find match.
-  const reopenEdit = () => { const f = finder.state(), top = pb.scrollTop; closeNow(); openCard(cardId, false, true, { find: f.query, index: f.index, scrollTop: top, keepFind: true, attCache: cache }); };
+  const reopenEdit = (extra = {}) => { const f = finder.state(), top = pb.scrollTop; closeNow(); return openCard(cardId, false, true, { find: f.query, index: f.index, scrollTop: top, keepFind: true, attCache: cache, ...extra }); };
   const closeNow = () => { ended(); const i = layers.findIndex(l => l.el === wrap); if (i >= 0) layers.splice(i, 1); wrap.remove(); };
   const layer = openLayer(wrap, {
     onClose: ended,
     dismiss: async () => {
       const dirty = isDirty();
-      if (dirty && !await askToConfirm({ title: "Discard changes?", message: "This card has unsaved changes. Close without saving?", confirmLabel: "Discard" })) return;
-      closeLayer(wrap); renderCards(false);
+      if (dirty && !await askToConfirm({ title: "Discard changes?", text: "This card has unsaved changes. Close without saving?", confirmLabel: "Discard" })) return;
+      if (closed) return;
+      closeLayer(wrap); renderCards(false); focusTile(cardId);
       if (dirty && clearDraft(draftKey)) persist();
     }
   });
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
-  const meta = () => { q("#meta").textContent = `${words(editing.body)} words${found ? " · edited " + fmtDate(found.updated) : ""}`; q("#dirty").classList.toggle("hidden", !isDirty()); };
+  let wasDirty = null;
+  const meta = () => {
+    q("#meta").textContent = `${words(editing.body)} words${found ? " · edited " + fmtDateTime(found.updated) : ""}`;
+    const dirty = isDirty(); if (dirty === wasDirty) return; wasDirty = dirty;
+    q("#dirty").classList.toggle("hidden", !dirty);
+    const h = q("#history"); h.disabled = dirty || !found?.history.length; h.title = dirty ? SAVE_FIRST : "Version history";
+  };
   const listeners = [];
   const ctx = {
-    wrap, q, cardId, found, viewOnly, board: b, draftKey, opts,
-    changed() { meta(); listeners.forEach(fn => fn()); }, // call after changing `editing`
+    wrap, q, cardId, found, viewOnly, isNew, board: b, draftKey, opts,
+    changed() { meta(); listeners.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); }, // call after changing `editing`
     onChange: fn => listeners.push(fn),
     onClose: fn => cleanups.push(fn),
     isDirty, isClosed: () => closed, grow, reopenEdit, close: closeNow,
@@ -596,50 +801,60 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     const cb = board(), idx = cb.cards.findIndex(c => c.id === editing.id);
     if (idx < 0) cb.cards.unshift(editing); else { recordVersion(cb.cards[idx], editing); cb.cards[idx] = editing; }
     clearDraft(draftKey);
-    return persist(silent ? "" : cardId ? "Card saved" : "Card created");
+    return persist(silent ? "" : isNew ? "Card created" : "Card saved");
   };
   activeEditor = {
-    isDirty, commit: () => commit(true), draft: () => writeDraft(ctx),
+    ctx, isDirty, draft: () => writeDraft(ctx),
     hasContent: () => !!(editing.title.trim() || editing.body.trim() || editing.attachments.length || editing.fields.some(f => f.value.trim()))
   };
 
   q("#close").onclick = q("#cancel").onclick = () => layer.dismiss();
   q("#title").oninput = e => { editing.title = e.target.value; ctx.changed(); };
-  ta.oninput = e => { editing.body = e.target.value; ctx.changed(); grow(); finder.refresh(); };
+  // Undoing a long paste moves the caret off-screen (the textarea itself never scrolls): bring it back into view.
+  const revealCaret = () => {
+    const probe = q("#mirror").cloneNode(false); probe.removeAttribute("id"); probe.className = "body-mirror"; probe.style.visibility = "hidden";
+    probe.textContent = ta.value.slice(0, ta.selectionEnd); const mark = probe.appendChild(document.createElement("span")); mark.textContent = "​";
+    ta.parentElement.appendChild(probe); const r = mark.getBoundingClientRect(); probe.remove();
+    const p = pb.getBoundingClientRect(); if (r.top < p.top || r.bottom > p.bottom) pb.scrollTop += r.top - p.top - pb.clientHeight * 0.35;
+  };
+  ta.oninput = e => { editing.body = e.target.value; ctx.changed(); grow(); finder.refresh(); if (/^history/.test(e.inputType || "")) revealCaret(); };
   q("#copy").onclick = async () => { await window.atlas.copyText(cardCopyText(editing), S().clipClear); toast(S().clipClear ? `Copied · clipboard clears in ${S().clipClear}s` : "Copied"); };
   q("#pin").onclick = () => {
     editing.pinned = !editing.pinned; q("#pin").classList.toggle("on", editing.pinned); q("#pin").setAttribute("aria-pressed", editing.pinned);
     if (viewOnly && found) { found.pinned = editing.pinned; persist(editing.pinned ? "Pinned to top" : "Unpinned"); renderCards(false); } // view mode: pinning saves right away
     ctx.changed();
   };
-  q("#history").onclick = () => showHistory(ctx);
+  q("#history").onclick = () => { if (!isDirty()) showHistory(ctx); };
   q("#more").onclick = () => {
-    const btn = q("#more"), r = btn.getBoundingClientRect();
+    const btn = q("#more"), r = btn.getBoundingClientRect(), dirty = isDirty(), lock = dirty ? { disabled: true, title: SAVE_FIRST } : {};
     showMenu([
-      { label: "Export as Markdown…", icon: "download", run: () => showExport(editing, "md") },
-      { label: "Export as PDF…", icon: "file", run: () => showExport(editing, "pdf") },
-      { label: "Share securely…", icon: "send", run: () => showShare(editing) }
+      { label: "Export as Markdown…", icon: "download", run: () => showExport(editing, "md"), ...lock },
+      { label: "Export as PDF…", icon: "file", run: () => showExport(editing, "pdf"), ...lock },
+      { label: "Share securely…", icon: "send", run: () => showShare(editing), ...lock },
+      ...(viewOnly ? [{ label: "Show source", icon: "note", run: () => showSource(ctx) }] : [])
     ], r.right - 210, r.bottom + 6, btn);
   };
-  if (viewOnly) q("#edit").onclick = reopenEdit;
+  if (viewOnly) q("#edit").onclick = () => reopenEdit();
   else {
     wrap.querySelectorAll("[data-color]").forEach(el => el.onclick = () => { editing.color = el.dataset.color; q("#cdot").style.background = editing.color; wrap.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("selected", x === el)); ctx.changed(); });
     q("#attach").onclick = pickFiles;
     const doSave = async () => {
       const btn = q("#save"); if (!btn || btn.disabled) return;
       btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
-      if (await commit(false)) { closeLayer(wrap); renderNav(); renderCards(false); }
-      else { btn.disabled = false; btn.innerHTML = `${ico("check")} ${cardId ? "Save card" : "Create card"}`; }
+      if (await commit(false)) { if (closed) return; closeLayer(wrap); renderNav(); renderCards(false); focusTile(editing.id); }
+      else if (!closed) { btn.disabled = false; btn.innerHTML = `${ico("check")} ${isNew ? "Create card" : "Save card"}`; }
     };
     q("#save").onclick = doSave; wrap.doSave = doSave;
-    if (cardId) q("#delete").onclick = async () => { if (await deleteCard(board(), cardId)) { closeLayer(wrap); if (clearDraft(draftKey)) persist(); } };
-    // drag & drop anywhere on the panel (the overlay stays in view however far you've scrolled) + paste images
+    // Delete with unsaved changes trashes what is on screen (deleteCard keeps the last saved content as a history version).
+    if (!isNew) q("#delete").onclick = async () => { if (await deleteCard(board(), cardId, isDirty() ? { content: clone(editing) } : undefined)) { if (!closed) closeLayer(wrap); if (clearDraft(draftKey)) persist(); } };
+    // drag & drop files anywhere on the panel (the overlay stays in view however far you've scrolled) + paste images;
+    // text drags are left alone so they still work in the note, the title and the find box
     const panel = q(".panel"), hasFiles = e => !!e.dataTransfer?.types?.includes("Files");
     let dragDepth = 0;
     panel.addEventListener("dragenter", e => { if (hasFiles(e)) { dragDepth++; panel.classList.add("dropping"); } });
     panel.addEventListener("dragleave", e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; panel.classList.remove("dropping"); } });
     panel.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); panel.classList.add("dropping"); } });
-    panel.addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; panel.classList.remove("dropping"); readBrowserFiles([...(e.dataTransfer?.files || [])]); });
+    panel.addEventListener("drop", e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; panel.classList.remove("dropping"); readBrowserFiles([...(e.dataTransfer?.files || [])]); });
     wrap.addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); readBrowserFiles(f); } });
   }
 
@@ -649,16 +864,23 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     const p = (async () => { const d = a.data || (a.id ? (await window.atlas.readAttachment(a.id))?.data : null); return d ? `data:${a.mime};base64,${d}` : null; })();
     cache.set(key, p); return p;
   };
-  const isImage = a => /^image\/(png|jpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)$/i.test(a.mime || "");
+  const isImage = a => /^image\/(png|jpeg|gif|webp)$/i.test(a.mime || "");
+  const skippedText = list => list.map(x => typeof x === "string" ? x : `${x.name} (${x.reason === "too-large" ? "over 25 MB" : "couldn't be read"})`).join(", ");
   async function pickFiles() {
     const r = await window.atlas.pickFiles(); if (closed) return;
     addFiles(r?.files || []);
-    if (r?.skipped?.length) toast("Skipped (over 25 MB): " + r.skipped.join(", "), "error");
+    if (r?.skipped?.length) toast("Skipped " + skippedText(r.skipped), "error");
+    else if (r && r.ok === false && r.error) toast(r.error, "error");
   }
-  function addFiles(list) { if (!list.length) return; for (const f of list) editing.attachments.push(f); drawFiles(); ctx.changed(); }
+  function addFiles(list) {
+    if (!list.length) return;
+    for (const f of list) editing.attachments.push(f);
+    drawFiles(); ctx.changed();
+    if (!S().attachInfoSeen && data) showAttachInfo(); // F19: once, after the first attachment is ever added
+  }
   async function readBrowserFiles(list) {
     const ok = list.filter(f => f.size <= MAX_ATTACH), bad = list.filter(f => f.size > MAX_ATTACH);
-    if (bad.length) toast("Skipped (over 25 MB): " + bad.map(f => f.name).join(", "), "error");
+    if (bad.length) toast("Skipped " + skippedText(bad.map(f => ({ name: f.name, reason: "too-large" }))), "error");
     for (const f of ok) {
       let r;
       try { r = await window.atlas.storeAttachment(f.name || "pasted-image.png", f.type || "application/octet-stream", new Uint8Array(await f.arrayBuffer())); }
@@ -672,18 +894,20 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     if (r?.ok) toast("Attachment saved"); else if (r?.error) toast(r.error === "missing" ? "This attachment's file is missing from the attachments folder." : "Could not save: " + r.error, "error");
   }
   function drawFiles() {
-    const el = q("#files"), n = editing.attachments.length;
+    const el = q("#files"), n = editing.attachments.length, had = el.contains(document.activeElement);
+    const refocus = () => { if (had && !el.contains(document.activeElement)) (q("#dropzone") || el.querySelector("[data-download]") || q("#attach"))?.focus(); };
     q("#acount").textContent = n; q("#acount").classList.toggle("hidden", !n);
     if (!n) {
       el.innerHTML = viewOnly ? `<p class="noattach">No attachments.</p>` : `<button type="button" class="dropzone" id="dropzone">${ico("clip")}<span>Drop files here, paste an image, or <b>browse</b></span><small>Up to 25 MB per file · stored encrypted next to your vault</small></button>`;
       const dz = q("#dropzone"); if (dz) dz.onclick = pickFiles;
-      finder.refresh(); return;
+      refocus(); finder.refresh(); return;
     }
     const images = editing.attachments.filter(isImage);
     el.innerHTML = editing.attachments.map((f, i) => {
-      const rm = viewOnly ? "" : `<button class="rm" data-remove="${i}">Remove</button>`;
-      if (isImage(f)) return `<div class="attachment-image"><button class="image-open" data-image="${i}" aria-label="View ${esc(f.name)} full size"><img class="image-preview" data-att="${i}" alt="${esc(f.name)}"></button><div class="image-caption"><span class="name"><span data-fname="${esc(f.name)}">${esc(f.name)}</span> <small>${bytes(attSize(f))}</small></span><button data-download="${i}">Download</button>${rm}</div></div>`;
-      return `<div class="file">${ico("file")}<span class="name" data-fname="${esc(f.name)}">${esc(f.name)}</span><small>${bytes(attSize(f))}</small><button data-download="${i}">Download</button>${rm}</div>`;
+      const rm = viewOnly ? "" : `<button class="rm" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button>`;
+      const gone = f.id && missingAtts.has(f.id) ? ` <small class="att-missing">File missing</small>` : "";
+      if (isImage(f)) return `<div class="attachment-image"><button class="image-open" data-image="${i}" aria-label="View ${esc(f.name)} full size"><img class="image-preview" data-att="${i}" alt="${esc(f.name)}"></button><div class="image-caption"><span class="name"><span data-fname="${esc(f.name)}">${esc(f.name)}</span> <small>${bytes(attSize(f))}</small></span><button data-download="${i}" aria-label="Download ${esc(f.name)}">Download</button>${rm}</div></div>`;
+      return `<div class="file ${gone ? "missing" : ""}">${ico("file")}<span class="name" data-fname="${esc(f.name)}">${esc(f.name)}</span>${gone}<small>${bytes(attSize(f))}</small><button data-download="${i}" aria-label="Download ${esc(f.name)}">Download</button>${rm}</div>`;
     }).join("");
     el.querySelectorAll("img[data-att]").forEach(img => attURL(editing.attachments[+img.dataset.att]).then(u => {
       if (!img.isConnected) return;
@@ -692,25 +916,39 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     el.querySelectorAll("[data-download]").forEach(b => b.onclick = () => download(editing.attachments[+b.dataset.download]));
     el.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => { editing.attachments.splice(+b.dataset.remove, 1); drawFiles(); ctx.changed(); });
     el.querySelectorAll("[data-image]").forEach(b => b.onclick = () => showImage(images, images.indexOf(editing.attachments[+b.dataset.image]), attURL));
-    finder.refresh();
+    refocus(); finder.refresh();
   }
 
-  // feature hooks (see the list at the top of this section)
-  wireTemplates(ctx); wireFields(ctx); wireCardInfo(ctx);
-  const finder = wireFind(wrap, { ta, pb, mirror: q("#mirror"), files: q("#files"), view: wireNoteView(ctx) });
+  // feature hooks (see the list at the top of this section); a failing hook is logged and never breaks the panel
+  const hook = (fn, ...a) => { try { return fn(ctx, ...a); } catch (e) { console.error(e); return null; } };
+  let findView = null;
+  if (viewOnly) { hook(wireCardInfo); hook(wireFields); findView = hook(wireNoteView); }
+  else { if (isNew) hook(wireTemplates); hook(wireCardInfo); hook(wireFields); hook(wireNoteTools); }
+  const finder = wireFind(wrap, { ta, pb, mirror: q("#mirror"), files: q("#files"), view: findView });
   ctx.finder = finder;
   wrap.find = finder.focus; wrap.findStep = finder.step;
-  if (!viewOnly) wireRedact(ctx);
-  wireDrafts(ctx);
+  hook(wireDrafts);
   drawFiles(); meta(); grow();
   if (opts.scrollTop != null) pb.scrollTop = opts.scrollTop;
   if (opts.find) {
     const hits = finder.set(opts.find, { index: opts.index || 0, scroll: opts.scrollTop == null ? "instant" : false, select: "caret" });
     if (!hits && !opts.keepFind) finder.set("", { scroll: false, select: false }); // matched only the title/board: don't show "No results"
   }
-  (viewOnly ? q("#edit") : cardId ? ta : q("#title"))?.focus({ preventScroll: true });
+  (viewOnly ? q("#edit") : isNew ? q("#title") : ta)?.focus({ preventScroll: true });
   wrap.isEditor = true;
   return ctx;
+}
+// F19: the one-time "attachments live in a folder" dialog (after an upgrade of a vault with attachments, or the first attachment).
+function showAttachInfo() {
+  if (!data || S().attachInfoSeen) return Promise.resolve();
+  data.settings.attachInfoSeen = true; save({ quiet: true });
+  const folder = storeName || "the attachments folder";
+  return new Promise(resolve => {
+    const wrap = modal(`<h2>Where your attachments are kept</h2><p>Your attachments are kept in a folder next to your vault: “${esc(folder)}”. To move or back up your vault, copy the vault file and this folder together, or use Settings → Export encrypted backup.</p><div class="dialog-actions"><button class="secondary" id="aiShow">${ico("folder")} Show folder</button><button class="primary" id="aiOk">OK</button></div>`, { dismiss: () => { closeLayer(wrap); resolve(); } });
+    wrap.querySelector("#aiShow").onclick = async () => { const r = await window.atlas.showStore(); if (r && !r.ok) toast(r.error || "Could not open the folder.", "error"); };
+    wrap.querySelector("#aiOk").onclick = () => { closeLayer(wrap); resolve(); };
+    wrap.querySelector("#aiOk").focus();
+  });
 }
 
 /* ---------- find in card ----------
@@ -805,59 +1043,88 @@ function showImage(items, pos, load) { // items: image attachments, load(att) �
   openLayer(overlay); draw();
 }
 
-/* ---------- settings / password / shortcuts ---------- */
+/* ---------- settings / password / shortcuts ----------
+   Settings: 760 px dialog, left rail (General · Locking · Privacy · Vault), fixed header and footer; every pane fits 900×650.
+   Switches are role="switch" buttons, segmented controls role="radiogroup" with arrow keys; both labelled by the row title
+   and described by the help text. */
+let settingsPane = "general";
 function showSettings() {
   const s = S();
-  const att = data.boards.flatMap(b => b.cards.flatMap(c => c.attachments));
-  const cardsN = data.boards.reduce((n, b) => n + b.cards.length, 0);
-  const seg = (key, opts) => `<div class="seg" data-seg="${key}" role="group">${opts.map(([v, l, ic]) => `<button type="button" data-v="${esc(v)}" class="${String(s[key]) === String(v) ? "on" : ""}" aria-pressed="${String(s[key]) === String(v)}">${ic ? ico(ic) : ""}${l}</button>`).join("")}</div>`;
-  const sw = (key, checked) => `<span class="switch"><input type="checkbox" data-sw="${key}" ${checked ? "checked" : ""}><i></i></span>`;
-  const row = (title, help, control) => `<div class="set-row"><div><b>${title}</b>${help ? `<small>${help}</small>` : ""}</div>${control}</div>`;
-  const keyLabel = k => k.replace("CommandOrControl", MOD);
-  const wrap = modal(`<h2>Settings</h2><p>Stored inside your encrypted vault, so they travel with it.</p>
-  <div class="stats"><div class="stat"><b>${data.boards.length}</b><small>boards</small></div><div class="stat"><b>${cardsN}</b><small>cards</small></div><div class="stat"><b>${bytes(att.reduce((n, a) => n + attSize(a), 0))}</b><small>attachments</small></div></div>
-  <div class="set-section"><h3>APPEARANCE</h3>
-    ${row("Theme", "", seg("theme", [["system", "Auto", "auto"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]]))}
-    ${row("Formatted notes", "Show headings, bold text, links and checklists when viewing a card.", sw("formatted", s.formatted))}
-  </div>
-  <div class="set-section"><h3>SECURITY &amp; PRIVACY</h3>
-    ${row("Auto-lock", "Lock the vault after you stop using it.", seg("autoLockMin", [[0, "Off"], [1, "1m"], [5, "5m"], [15, "15m"], [30, "30m"]]))}
-    ${row("Lock when minimized", "Locks as soon as the window is hidden.", sw("lockOnMinimize", s.lockOnMinimize))}
-    ${row(MAC ? "Lock when the screen locks or the Mac sleeps" : "Lock when Windows locks or the PC sleeps", "Unsaved edits are kept as an encrypted draft.", sw("lockOnSleep", s.lockOnSleep))}
-    ${row("Panic hotkey", "Locks and minimizes instantly, even when RedactPad is in the background.", seg("panicKey", PANIC_KEYS.map(k => [k, k ? keyLabel(k) : "Off"])))}
-    ${row("Privacy mode", `Blur card titles until you hover them (${MOD}+Shift+H).`, sw("privacy", s.privacy))}
-    ${row("Blur when window loses focus", "Hides the screen when you switch to another app.", sw("blurOnBlur", s.blurOnBlur))}
-    ${row("Block screen capture", "Screenshots and screen sharing show a blank window (Windows / macOS).", sw("protect", s.protect))}
-    ${row("Clear copied text after", "Wipes the clipboard so notes don't linger.", seg("clipClear", [[0, "Never"], [10, "10s"], [20, "20s"], [60, "60s"]]))}
-    ${row("2FA codes", "Show one-time codes for 2FA secrets you save. Keeping 2FA secrets next to passwords means one vault holds both factors.", sw("totp", s.totp))}
-  </div>
-  <div class="set-section"><h3>REMINDERS</h3>
-    ${row("Show cards as due soon", "How far ahead a reminder or expiry date counts as due soon.", seg("dueSoonDays", DUE_SOON_CHOICES.map(d => [d, d + "d"])))}
-  </div>
-  <div class="set-section"><h3>VAULT</h3>
-    ${row("Change password", "Re-encrypts the vault key with a new password.", `<button class="secondary" id="chpw">${ico("key")} Change</button>`)}
-    ${row("Export encrypted backup", "One file with your notes and attachments that you can store elsewhere.", `<button class="secondary" id="bk">${ico("download")} Export</button>`)}
-    ${row("Daily backups", "The last 7 days are kept next to your vault.", `<button class="secondary" id="bkdir">${ico("folder")} Show folder</button>`)}
-    ${row("Password health", "Find weak, reused and old passwords.", `<button class="secondary" id="health">${ico("shieldCheck")} Check</button>`)}
-    ${row("Import", "Passwords from a CSV file, notes from text files, or a shared card.", `<button class="secondary" id="imp">${ico("upload")} Import</button>`)}
-    ${row("Keyboard shortcuts", "", `<button class="secondary" id="sc">${ico("keyboard")} View</button>`)}
-    ${row("About RedactPad", "Version, developer and website.", `<button class="secondary" id="ab">${ico("shield")} About</button>`)}
-  </div>
-  <p class="meta" style="margin:16px 0 0" id="ver"></p>
-  <div class="dialog-actions"><button class="primary" id="done">Done</button></div>`, { wide: true });
-  window.atlas.version().then(v => { const e = wrap.querySelector("#ver"); if (e) e.textContent = "RedactPad v" + v + " · " + vaultPath; });
+  const seg = (key, opts) => `<div class="seg" data-seg="${key}" role="radiogroup" aria-labelledby="st-${key}">${opts.map(([v, l, ic]) => { const on = String(s[key]) === String(v); return `<button type="button" role="radio" data-v="${esc(v)}" class="${on ? "on" : ""}" aria-checked="${on}" tabindex="${on ? 0 : -1}">${ic ? ico(ic) : ""}${esc(l)}</button>`; }).join("")}</div>`;
+  const sw = key => `<button type="button" class="switch" role="switch" data-sw="${key}" aria-checked="${!!s[key]}" aria-labelledby="st-${key}" aria-describedby="sh-${key}"><i></i></button>`;
+  const row = (key, title, help, control, extra = "") => `<div class="set-row"><div class="set-text"><b id="st-${key}">${esc(title)}</b>${help ? `<small id="sh-${key}">${esc(help)}</small>` : ""}${extra}</div>${control}</div>`;
+  const btn = (id, icon, label, labelledby) => `<button type="button" class="secondary" id="${id}" ${labelledby ? `aria-describedby="${labelledby}"` : ""}>${ico(icon)} ${esc(label)}</button>`;
+  const panes = {
+    general: ["General", "sliders", [
+      row("theme", "Theme", "", seg("theme", [["system", "Auto", "auto"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]])),
+      row("formatted", "Formatted notes", "Show headings, bold text, links and checklists when viewing a card.", sw("formatted")),
+      row("totp", "2FA codes", "Show one-time codes for 2FA secrets you save. Keeping 2FA secrets next to passwords means one vault holds both factors.", sw("totp")),
+      row("dueSoonDays", "Show cards as due soon", "How far ahead a due date counts as due soon.", seg("dueSoonDays", DUE_SOON_CHOICES.map(d => [d, d + " days"])))]],
+    locking: ["Locking", "lock", [
+      row("autoLockMin", "Auto-lock", "Lock the vault after you stop using it.", seg("autoLockMin", [[0, "Off"], [1, "1 min"], [5, "5 min"], [15, "15 min"], [30, "30 min"]])),
+      row("lockOnMinimize", "Lock when minimized", "Locks as soon as the window is hidden.", sw("lockOnMinimize")),
+      row("lockOnSleep", MAC ? "Lock when the screen locks or the Mac sleeps" : "Lock when Windows locks or the PC sleeps", "Unsaved edits are kept as an encrypted draft.", sw("lockOnSleep")),
+      row("panicKey", "Panic hotkey", "Locks and minimizes instantly, even when RedactPad is in the background.", seg("panicKey", PANIC_KEYS.map(k => [k, k ? keyLabel(k) : "Off"])), `<small class="set-warn" id="panicwarn" role="status">${esc(panicWarning)}</small>`)]],
+    privacy: ["Privacy", "eyeOff", [
+      row("privacy", "Privacy mode", `Blur card titles, tags and lists until you point at them (${MOD}+Shift+H).`, sw("privacy")),
+      row("blurOnBlur", "Blur when window loses focus", "Hides the screen when you switch to another app.", sw("blurOnBlur")),
+      row("protect", "Block screen capture", "Screenshots and screen sharing show a blank window.", sw("protect")),
+      row("clipClear", "Clear copied text after", "Passwords and codes are always cleared after 30 seconds at most. Windows clipboard history (Win+V) keeps its own copy.", seg("clipClear", [[0, "Never"], [10, "10s"], [20, "20s"], [60, "60s"]]))]],
+    vault: ["Vault", "shield", [
+      row("chpw", "Change password", "Re-encrypts your vault with a new password.", btn("chpw", "key", "Change", "sh-chpw")),
+      row("bk", "Export encrypted backup", "A folder with your vault file and its attachments, to keep somewhere safe.", btn("bk", "download", "Export", "sh-bk")),
+      row("daily", "Daily backups", "The last 7 days you used RedactPad are kept in the folder next to your vault. Deleted notes stay in these backups for up to 7 days.", `<span class="set-btns">${btn("bkrestore", "history", "Restore…", "sh-daily")}${btn("bkdir", "folder", "Show folder", "sh-daily")}</span>`),
+      row("health", "Password health", "Find weak, reused and old passwords.", btn("health", "shieldCheck", "Check", "sh-health")),
+      row("imp", "Import", "Passwords from CSV, notes from text files, or a shared card.", btn("imp", "upload", "Import", "sh-imp")),
+      row("misc", "Keyboard shortcuts and about", "", `<span class="set-btns">${btn("sc", "keyboard", "Shortcuts")}${btn("ab", "info", "About")}</span>`)]]
+  };
+  if (!panes[settingsPane]) settingsPane = "general";
+  const wrap = modal(`<header class="set-head"><h2 id="set-title">Settings</h2><p>Stored inside your encrypted vault, so they travel with it.</p></header>
+  <div class="set-main"><div class="set-rail" role="tablist" aria-orientation="vertical" aria-label="Settings sections">${Object.entries(panes).map(([id, [label, icon]]) => `<button type="button" role="tab" id="tab-${id}" aria-controls="pane-${id}" aria-selected="${id === settingsPane}" tabindex="${id === settingsPane ? 0 : -1}" data-pane="${id}">${ico(icon)}${esc(label)}</button>`).join("")}</div>
+  ${Object.entries(panes).map(([id, [, , rows]]) => `<div class="set-pane" role="tabpanel" id="pane-${id}" aria-labelledby="tab-${id}" ${id === settingsPane ? "" : "hidden"}>${rows.join("")}</div>`).join("")}</div>
+  <footer class="set-foot"><span class="meta" id="ver"></span><button class="primary" id="done">Done</button></footer>`, { cls: "settings-modal", dialogCls: "settings" });
+  const dlg = wrap.querySelector(".dialog"); dlg.setAttribute("aria-labelledby", "set-title");
+  window.atlas.version().then(v => { const e = wrap.querySelector("#ver"); if (e) { e.textContent = "RedactPad v" + v + (vaultPath ? " · " + vaultPath : ""); e.title = e.textContent; } });
   const changed = () => { lastActive = Date.now(); renderNav(); renderCards(false); };
-  wrap.querySelectorAll("[data-seg]").forEach(g => g.querySelectorAll("button").forEach(b => b.onclick = () => {
-    g.querySelectorAll("button").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); });
-    const key = g.dataset.seg;
-    setSetting(key, typeof DEFAULT_SETTINGS[key] === "number" ? +b.dataset.v : b.dataset.v); changed();
-  }));
-  wrap.querySelectorAll("[data-sw]").forEach(i => i.onchange = () => { setSetting(i.dataset.sw, i.checked); changed(); });
+  // rail
+  const tabs = [...wrap.querySelectorAll("[role=tab]")];
+  const pick = (t, focus) => {
+    settingsPane = t.dataset.pane;
+    tabs.forEach(x => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; wrap.querySelector("#pane-" + x.dataset.pane).hidden = !on; });
+    if (focus) t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = e => { const j = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key]; if (j != null) { e.preventDefault(); pick(tabs[(j + tabs.length) % tabs.length], true); } };
+  });
+  // segmented controls: radiogroups with roving tabindex and arrow keys
+  wrap.querySelectorAll("[data-seg]").forEach(g => {
+    const opts = [...g.querySelectorAll("[role=radio]")], key = g.dataset.seg;
+    const choose = (b, focus) => {
+      opts.forEach(x => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-checked", on); x.tabIndex = on ? 0 : -1; });
+      if (focus) b.focus();
+      setSetting(key, typeof DEFAULT_SETTINGS[key] === "number" ? +b.dataset.v : b.dataset.v); changed();
+    };
+    opts.forEach((b, i) => {
+      b.onclick = () => choose(b);
+      b.onkeydown = e => { const j = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: opts.length - 1 }[e.key]; if (j != null) { e.preventDefault(); choose(opts[(j + opts.length) % opts.length], true); } };
+    });
+  });
+  wrap.querySelectorAll("[data-sw]").forEach(b => b.onclick = () => { const on = b.getAttribute("aria-checked") !== "true"; b.setAttribute("aria-checked", on); setSetting(b.dataset.sw, on); changed(); });
   const go = (id, fn) => { wrap.querySelector(id).onclick = () => { closeLayer(wrap); fn(); }; };
   wrap.querySelector("#done").onclick = () => closeLayer(wrap);
-  go("#chpw", showChangePassword); go("#sc", showShortcuts); go("#ab", showAbout); go("#health", showPasswordHealth); go("#imp", showImport);
-  wrap.querySelector("#bk").onclick = async () => { const r = await window.atlas.exportBackup(); if (r.ok) toast("Backup exported"); else if (!r.canceled) toast("Backup failed: " + r.error, "error"); };
+  go("#chpw", () => showChangePassword()); go("#sc", () => showShortcuts()); go("#ab", () => showAbout()); go("#health", () => showPasswordHealth()); go("#imp", () => showImport()); go("#bkrestore", () => showRestoreBackups());
+  wrap.querySelector("#bk").onclick = async () => {
+    const b = wrap.querySelector("#bk"), e = epoch; b.disabled = true; b.innerHTML = `<span class="spinner dark"></span> Exporting…`;
+    const stop = watchProgress("export", p => { if (b.isConnected) b.innerHTML = `<span class="spinner dark"></span> Exporting… ${pct(p)}%`; });
+    const r = await window.atlas.exportBackup(); stop();
+    if (b.isConnected) { b.disabled = false; b.innerHTML = `${ico("download")} Export`; }
+    if (!live(e)) return;
+    if (r?.ok) toast(`Backup saved to “${String(r.folder || "").split(/[\\/]/).filter(Boolean).pop() || "the folder you chose"}”`);
+    else if (!r?.canceled) toast("Backup failed: " + (r?.error || "unknown error"), "error");
+  };
   wrap.querySelector("#bkdir").onclick = async () => { const r = await window.atlas.showBackups(); if (!r?.ok) toast(r?.error || "Could not open the backups folder.", "error"); };
+  wrap.querySelector(`#tab-${settingsPane}`).focus({ preventScroll: true });
 }
 function showChangePassword() {
   const wrap = modal(`<h2>Change password</h2><p>Your notes are re-encrypted with the new password. There is no way to recover it if forgotten.</p><label class="dialog-label" for="op">Current password</label><input type="password" id="op" autocomplete="off"><label class="dialog-label" for="np">New password</label><input type="password" id="np" autocomplete="off">${strengthHTML()}<label class="dialog-label" for="np2">Confirm new password</label><input type="password" id="np2" autocomplete="off"><div class="dialog-error" id="pwerr"></div><div class="dialog-actions"><button class="secondary" id="pc">Cancel</button><button class="primary" id="pg">Change password</button></div>`);
@@ -890,7 +1157,7 @@ function showAbout() {
     <ul class="about-facts">
       <li>${ico("lock")} AES-256-GCM encryption with a scrypt-derived key</li>
       <li>${ico("shield")} 100% offline — no accounts, no servers, no tracking</li>
-      <li>${ico("folder")} Your vault is one file that you own and can back up</li>
+      <li>${ico("folder")} Your vault file and its folder stay on your computer.</li>
     </ul>
     <p class="meta">© ${new Date().getFullYear()} Nazrul Islam Jibon. All rights reserved.</p>
     <div class="dialog-actions" style="justify-content:center;margin-top:16px"><button class="secondary" id="ash">${ico("keyboard")} Shortcuts</button><button class="primary" id="aok">Close</button></div>
@@ -901,10 +1168,14 @@ function showAbout() {
   wrap.querySelector("#aok").onclick = () => closeLayer(wrap);
 }
 function showShortcuts() {
-  const rows = [["New card", `${MOD} N`], ["Jump to a card or board", `${MOD} K`], ["Search all boards", `${MOD} F`], ["Find inside an open card", `${MOD} F`], ["Next match (card search)", "Enter"], ["Previous match (card search)", "Shift Enter"], ["Save card (in editor)", `${MOD} S`], ["Redact selected text (in editor)", `${MOD} Shift R`], ["Undo a delete", `${MOD} Z`], ["Lock vault", `${MOD} L`],
-    ...(S().panicKey ? [["Panic: lock and minimize (works everywhere)", S().panicKey.replace("CommandOrControl", MOD).replace(/\+/g, " ")]] : []),
-    ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`], ["Close dialog / panel", "Esc"], ["This list", "?"]];
-  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${l}</span><span>${k.split(" ").map(x => `<kbd>${x}</kbd>`).join("")}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`);
+  const panic = S().panicKey ? keyLabel(S().panicKey).replace(/\+/g, " ") : "";
+  const rows = [["New card", `${MOD} N`], ["Jump to a card, board or tag", `${MOD} K`], ["Search all boards / find in an open card", `${MOD} F`], ["Next / previous match", "Enter|Shift Enter"],
+    ["Save card (in editor)", `${MOD} S`], ["Redact selected text (in editor)", `${MOD} Shift R`], ["Undo the last delete", `${MOD} Z`], ["Focus the newest notification", "F6"],
+    ["Lock vault", `${MOD} L`], ["Panic: lock and minimize", panic || "-"], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`],
+    ["Close dialog / panel", "Esc"], ["This list", "?"]];
+  const keys = k => k === "-" ? `<span class="sc-off">Not set</span>` : k.split("|").map(g => g.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join("")).join(`<span class="sc-or">/</span>`);
+  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${esc(l)}</span><span>${keys(k)}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`, { cls: "shortcuts", dialogCls: "sc-dialog" });
+  wrap.querySelector(".dialog").scrollTop = 0;
   wrap.querySelector("#ok").onclick = () => closeLayer(wrap);
 }
 
@@ -919,7 +1190,8 @@ function strengthScore(p) {
 const strengthHTML = () => `<div class="strength" style="margin-top:8px"><div class="strength-bar"><i></i></div><small>Use 10+ characters; a long phrase works best.</small></div>`;
 function wireStrength(input, root) {
   const bar = root.querySelector(".strength-bar i"), label = root.querySelector(".strength small");
-  const upd = () => { const s = strengthScore(input.value); bar.style.width = s + "%"; bar.style.background = s < 40 ? "#e5646e" : s < 65 ? "#e6a23c" : s < 85 ? "#6ab04c" : "#2f8a57"; label.textContent = !input.value ? "Use 10+ characters; a long phrase works best." : s < 40 ? "Weak" : s < 65 ? "Fair" : s < 85 ? "Good" : "Strong"; };
+  const COLOR = { Weak: "#e5646e", Fair: "#e6a23c", Good: "#6ab04c", Strong: "#2f8a57" };
+  const upd = () => { const s = strengthScore(input.value), l = strengthLabel(s); bar.style.width = s + "%"; bar.style.background = COLOR[l]; label.textContent = !input.value ? "Use 10+ characters; a long phrase works best." : l; };
   input.addEventListener("input", upd); upd();
 }
 function generatePassword(len = 20) {
@@ -929,18 +1201,30 @@ function generatePassword(len = 20) {
 }
 
 /* ---------- gate / lock ---------- */
+const OPEN_ERRORS = {
+  password: "Could not unlock this vault. Check your password and try again.",
+  damaged: "This vault file is damaged and no backup could be opened.",
+  newer: "This file was made by a newer or unknown version of RedactPad.",
+  backup: "This is a daily backup. Open your vault, then use Settings → Daily backups → Restore.",
+  readonly: "RedactPad 2.0 needs to update this vault but can't write to this folder. Copy the vault to a folder you can change, then try again.",
+  notvault: "This file isn't a RedactPad vault.",
+  space: "There isn't enough free space on this drive to upgrade the vault.",
+  io: "Could not read the vault file."
+};
+// The message for a failed openVault/createVault: main's sentence for codes whose text carries details (space, io), else ours.
+const openError = r => ((r?.code === "space" || r?.code === "io" || !OPEN_ERRORS[r?.code]) && r?.error) || OPEN_ERRORS[r?.code] || "Could not open this vault.";
 function gate(message, isInfo = false) {
   document.body.classList.remove("privacy", "away", "locking");
   document.documentElement.dataset.theme = darkMQ.matches ? "dark" : "light";
-  $("#app").innerHTML = `<div class="gate"><div class="gatebox" id="gatebox"><div class="gate-mark"><img src="../assets/redactpad-icon.png" alt=""><div class="wordmark">Redact<span>Pad</span></div><p class="tagline">Encrypted notes. Offline by design.</p></div><div class="gate-step" id="step"><button class="primary" id="chooseExisting">${ico("lock")} I already have an encrypted vault</button><button class="secondary" id="chooseNew">${ico("plus")} Create a new vault</button><p class="hint">Choose the option that matches your situation. RedactPad runs offline and keeps the encrypted vault in the folder you select.</p></div><div id="gateerror" class="${isInfo ? "info" : ""}">${esc(message || "")}</div><div class="gate-note">Made by <button class="linkbtn" id="gateAbout">Nazrul Islam Jibon</button> · <button class="linkbtn" id="gateSite">justjibon.com</button></div></div></div>`;
+  $("#app").innerHTML = `<div class="gate"><div class="gatebox" id="gatebox"><div class="gate-mark"><img src="../assets/redactpad-icon.png" alt=""><div class="wordmark">Redact<span>Pad</span></div><p class="tagline">Encrypted notes. Offline by design.</p></div><div class="gate-step" id="step"><button class="primary" id="chooseExisting">${ico("lock")} I already have an encrypted vault</button><button class="secondary" id="chooseNew">${ico("plus")} Create a new vault</button><div class="gate-portable" id="portable"></div><p class="hint">Choose the option that matches your situation. RedactPad runs offline and keeps the encrypted vault in the folder you select.</p></div><div id="gateerror" class="${isInfo ? "info" : ""}" role="status">${esc(message || "")}</div><div class="gate-note">Made by <button class="linkbtn" id="gateAbout">Nazrul Islam Jibon</button> · <button class="linkbtn" id="gateSite">justjibon.com</button></div></div></div>`;
   const err = (t, shake) => { const e = $("#gateerror"); e.className = ""; e.textContent = t; if (shake) { const b = $("#gatebox"); b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake"); } };
-  async function chooseVault(wantExisting) {
-    const file = await window.atlas.chooseVault(wantExisting); if (!file) return;
+  const pwField = (id, ph) => `<div class="field-pw"><input type="password" id="${id}" placeholder="${ph}" aria-label="${ph}" autocomplete="off"><span class="pw-tools"><button type="button" class="icon-btn" data-reveal="${id}" aria-label="Show password" title="Show password">${ico("eye")}</button></span></div>`;
+  async function chooseVault(wantExisting, picked) {
+    const file = picked || await window.atlas.chooseVault(wantExisting); if (!file) return;
     vaultPath = file; const exists = await window.atlas.vaultExists(file);
     if (wantExisting && !exists) return err("No encrypted vault was selected. Choose an existing .enc file, or create a new vault.");
     if (!wantExisting && exists) return err("A vault already exists there. Choose “I already have an encrypted vault” to unlock it, or select another location.");
     err("");
-    const pwField = (id, ph) => `<div class="field-pw"><input type="password" id="${id}" placeholder="${ph}" autocomplete="off"><span class="pw-tools"><button type="button" class="icon-btn" data-reveal="${id}" aria-label="Show password" title="Show password">${ico("eye")}</button></span></div>`;
     $("#step").innerHTML = `<p class="path">${esc(vaultPath)}</p><h2>${exists ? "Unlock your vault" : "Create your vault"}</h2>${pwField("pw", exists ? "Vault password" : "Create a strong password")}${exists ? "" : pwField("pw2", "Confirm password") + strengthHTML()}<button class="primary" id="go">${exists ? "Unlock" : "Create encrypted vault"}</button><button class="secondary" id="back">Back</button><p class="hint">Password is never sent anywhere. Keep it safe: it cannot be recovered if forgotten.</p>`;
     if (!exists) {
       wireStrength($("#pw"), $("#step"));
@@ -948,7 +1232,7 @@ function gate(message, isInfo = false) {
       tools.insertAdjacentHTML("afterbegin", `<button type="button" class="icon-btn" id="gen" aria-label="Generate password" title="Generate a strong password">${ico("refresh")}</button>`);
       $("#gen").onclick = () => { const p = generatePassword(); $("#pw").value = p; $("#pw2").value = p; $("#pw").type = $("#pw2").type = "text"; $("#pw").dispatchEvent(new Event("input")); toast("Strong password generated — save it somewhere safe"); };
     }
-    document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => { const f = document.getElementById(b.dataset.reveal); const show = f.type === "password"; f.type = show ? "text" : "password"; b.innerHTML = ico(show ? "eyeOff" : "eye"); });
+    document.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => { const f = document.getElementById(b.dataset.reveal); const show = f.type === "password"; f.type = show ? "text" : "password"; b.innerHTML = ico(show ? "eyeOff" : "eye"); b.setAttribute("aria-label", show ? "Hide password" : "Show password"); });
     $("#back").onclick = () => gate();
     $("#pw").focus();
     const go = async () => {
@@ -956,51 +1240,119 @@ function gate(message, isInfo = false) {
       if (pw.length < 10) return err("Use at least 10 characters for your password.", true);
       if (!exists && pw !== $("#pw2").value) return err("Passwords do not match.", true);
       const btn = $("#go"); btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${exists ? "Unlocking…" : "Encrypting…"}`;
-      let r;
-      if (exists) { r = await window.atlas.openVault(vaultPath, pw); if (r.ok) data = normalize(r.data); }
-      else { data = normalize({ boards: starter() }); r = await window.atlas.createVault(vaultPath, pw, data); }
+      let r, fresh = null;
+      if (exists) r = await window.atlas.openVault(vaultPath, pw);
+      else { fresh = normalize({ boards: starter() }); r = await window.atlas.createVault(vaultPath, pw, fresh); }
+      if (!$("#pw")) return; // the gate was rebuilt meanwhile
+      if (r?.ok && r.needsUpgrade) return upgradeStep(pw, r.needsUpgrade);
       $("#pw").value = ""; if ($("#pw2")) $("#pw2").value = "";
-      if (!r.ok) { btn.disabled = false; btn.textContent = exists ? "Unlock" : "Create encrypted vault"; return err(r.error, true); }
-      boardId = data.boards[0].id; view = { type: "board" }; search = ""; lastActive = Date.now(); lastSaved = null;
-      const box = $("#gatebox"); box.classList.add("leaving");
-      setTimeout(() => { if (!data) return; applySettings(); renderShell(); afterUnlock(r, !exists); }, 280);
+      if (!r?.ok) { btn.disabled = false; btn.textContent = exists ? "Unlock" : "Create encrypted vault"; return err(openError(r), r?.code === "password" || !r?.code); }
+      unlocked(r, fresh);
     };
     $("#go").onclick = go;
     $("#step").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); });
+  }
+  // A 1.x vault: the password is verified, nothing was written yet. Upgrade only after the user agrees.
+  function upgradeStep(pw, info) {
+    $("#step").innerHTML = `<p class="path">${esc(vaultPath)}</p><h2>Upgrade this vault?</h2><p class="hint gate-upgrade">This vault was made by RedactPad 1.x. Upgrade it to open it in 2.0? Afterwards RedactPad 1.x can't open it. A copy of the current file is kept for 30 days in the folder next to it.</p><button class="primary" id="upgrade">Upgrade and open</button><button class="secondary" id="back">Back</button>`;
+    $("#upgrade").focus();
+    $("#back").onclick = () => { pw = ""; gate(); };
+    $("#upgrade").onclick = async () => {
+      const btn = $("#upgrade"); btn.disabled = true; $("#back").disabled = true; btn.innerHTML = `<span class="spinner"></span> Upgrading…`;
+      const stop = watchProgress(null, p => { if (btn.isConnected && (p.op === "upgrade" || p.op === "adopt")) btn.innerHTML = `<span class="spinner"></span> Upgrading… ${pct(p)}%`; });
+      const r = await window.atlas.openVault(vaultPath, pw, { upgrade: true }); stop();
+      if (!btn.isConnected) return;
+      if (!r?.ok || r.needsUpgrade) { pw = ""; btn.disabled = false; $("#back").disabled = false; btn.textContent = "Upgrade and open"; return err(openError(r)); }
+      pw = ""; unlocked(r, null, info);
+    };
+  }
+  function unlocked(r, fresh, upgradeInfo) {
+    data = normalize(fresh || r.data); epoch++; saveFailed = null; saveClosed = false;
+    storeName = r.storeName || ""; missingAtts = new Set(Array.isArray(r.missing) ? r.missing : []);
+    boardId = data.boards[0].id; view = { type: "board" }; search = ""; lastActive = Date.now(); lastSaved = null;
+    const e = epoch, box = $("#gatebox"); box.classList.add("leaving");
+    setTimeout(() => { if (!live(e)) return; applySettings(); renderShell(); afterUnlock(r, !!fresh, upgradeInfo); }, 280);
   }
   $("#gateSite").onclick = () => window.atlas.openSite();
   $("#gateAbout").onclick = () => window.atlas.openSite();
   $("#chooseExisting").onclick = () => chooseVault(true);
   $("#chooseNew").onclick = () => chooseVault(false);
+  try { renderPortable($("#portable"), path => chooseVault(true, path)); } catch (e) { console.error(e); } // F18 USB card (import.js)
 }
-// Runs once the main screen is up after unlocking (or creating) a vault.
-function afterUnlock(r, created) {
+// Runs once the main screen is up after unlocking (or creating) a vault, in this order (spec section 5, "After unlock").
+async function afterUnlock(r, created, upgradeInfo) {
+  const e = epoch, ok = () => live(e);
   syncLockOptions();
   if (created) toast("Vault created — welcome to RedactPad");
-  if (r?.upgraded) toast("Vault upgraded to the 2.0 format. A copy of the old file is in the backups folder.", "info", { ms: 8000 });
-  purgeTrash(); recoverDrafts(); dueSoonToast();
+  if (r?.upgraded) {
+    const hasAtts = allCards().some(({ c }) => c.attachments.length) || !!upgradeInfo?.attachments;
+    if (hasAtts && !S().attachInfoSeen) await showAttachInfo();
+    else toast("Vault upgraded to RedactPad 2.0. A copy of the old file is kept for 30 days in the folder next to it.", "info", { ms: 8000 });
+    if (!ok()) return;
+  }
+  if (r?.recovered) {
+    const at = r.recovered.at ? new Date(r.recovered.at) : null;
+    const when = !at ? "the last good copy" : `the copy saved at ${hhmm(at)}${dayKey(at) === dayKey() ? " today" : " on " + fmtDate(at)}`;
+    await new Promise(res => {
+      const w = modal(`<h2>Vault recovered</h2><p>The vault file was damaged, probably by a crash or power loss. RedactPad opened ${esc(when)}.</p><div class="dialog-actions"><button class="primary" id="recOk">OK</button></div>`, { dismiss: () => { closeLayer(w); res(); } });
+      w.querySelector("#recOk").onclick = () => { closeLayer(w); res(); };
+    });
+    if (!ok()) return;
+  }
+  if (r?.adopted) {
+    const a = r.adopted, folder = storeName || "a new folder";
+    toast(a.failed ? `This vault looks like a copy of another vault. ${a.failed} attachment${a.failed === 1 ? "" : "s"} couldn't be copied to “${folder}”, so ${a.failed === 1 ? "it is" : "they are"} still read from “${a.from || "the other folder"}”.`
+      : `This vault looks like a copy of another vault, so its attachments were copied to “${folder}” to keep both independent.`, "info", { ms: 10000 });
+  }
+  if (missingAtts.size) {
+    const n = missingAtts.size;
+    showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is" : "s are"} missing. They should be in the folder “${storeName || "files"}” next to your vault.` });
+  }
+  for (const fn of [purgeTrash, recoverDrafts, dueSoonToast]) { if (!ok()) return; try { await fn(); } catch (err) { console.error(err); } }
 }
 const LOCK_MESSAGES = {
   idle: "Locked after a period of inactivity.", minimize: "Locked because the window was minimized.",
   sleep: "Locked because the computer went to sleep.", screen: MAC ? "Locked because the screen was locked." : "Locked because Windows was locked.",
-  panic: "Locked with the panic hotkey."
+  panic: "Locked with the panic hotkey.", quit: ""
 };
-let locking = false;
-async function lock(reason) {
-  if (!data || locking) return; locking = true;
-  if (reason === "panic") document.body.classList.add("locking"); // hide everything right away; main minimizes the window
+// lock(reason): idle | minimize | sleep | screen | panic | quit | manual (Ctrl+L). A dirty editor becomes a draft (never committed),
+// then a quiet save, lockVault, onLock callbacks, close layers, reset, gate. Panic hides everything synchronously first.
+let locking = false, lockReason = "";
+async function lock(reason = "manual", { discard = false } = {}) {
+  if (reason === "panic") { // before any guard: hide the screen now, tell main once the cover is painted
+    document.body.classList.add("locking");
+    requestAnimationFrame(() => requestAnimationFrame(() => { window.atlas.lockCovered?.(); if (!data && !locking) document.body.classList.remove("locking"); }));
+  }
+  if (!data) return;
+  if (locking) { if (reason === "panic") lockReason = "panic"; return; } // a minimize lock already running reports the panic
+  if (reason === "manual" && !discard && saveFailed) { // the last save failed: locking now would lose changes
+    const go = await askToConfirm({ title: "Lock without saving?", text: "Your latest changes couldn't be saved. If you lock now, they're lost.", confirmLabel: "Lock anyway" });
+    if (!go || !data || locking) return;
+  }
+  locking = true; lockReason = reason;
+  const e = ++epoch; // stops every continuation that captured the old epoch
   try {
-    if (activeEditor?.isDirty() && activeEditor.hasContent()) {
-      if (reason === "idle") await activeEditor.commit(); // never lose an in-progress note
-      else activeEditor.draft(); // F7: keep unsaved edits as an encrypted draft (written by the save below)
-    }
-    const r = await save();
-    if (!r?.ok && !reason) { toast("Could not save before locking: " + (r?.error || "unknown error"), "error"); return; }
-    await window.atlas.lockVault(); await window.atlas.protectWindow(false);
-    closeAllLayers(); activeEditor = null; data = null; vaultPath = ""; search = ""; boardId = ""; view = { type: "board" }; lastSaved = null;
-    $("#toasts").innerHTML = "";
-    gate(LOCK_MESSAGES[reason] || "", true);
-  } finally { locking = false; document.body.classList.remove("locking"); }
+    if (activeEditor?.isDirty() && activeEditor.hasContent()) { try { activeEditor.draft(); } catch (err) { console.error(err); } } // F7: kept as an encrypted draft
+    if (!discard) await save({ quiet: true });
+    if (e !== epoch) return; // main wiped the session meanwhile (onLocked)
+    saveClosed = true; // nothing saves after lockVault
+    await window.atlas.lockVault();
+    if (e !== epoch) return;
+    endSession();
+    gate(LOCK_MESSAGES[lockReason] ?? "", true);
+  } finally { locking = false; if (e === epoch || !data) document.body.classList.remove("locking"); }
+}
+// Main already wiped the session (a lock deadline passed): drop everything without saving.
+function lockedByMain() {
+  if (!data && !locking) return;
+  epoch++; saveClosed = true; endSession(); gate("Locked.", true);
+}
+function endSession() {
+  runLockCallbacks();
+  closeAllLayers(); activeEditor = null; editing = null; data = null; vaultPath = ""; search = ""; boardId = ""; view = { type: "board" };
+  lastSaved = null; storeName = ""; missingAtts = new Set(); banners.clear(); saveFailed = null; panicWarning = ""; toastReturn = null;
+  $("#toasts").innerHTML = "";
+  window.atlas.protectWindow(false);
 }
 
 /* ---------- global behaviour ---------- */
@@ -1019,9 +1371,11 @@ addEventListener("blur", () => { if (data && S().blurOnBlur) document.body.class
 addEventListener("focus", () => document.body.classList.remove("away"));
 document.addEventListener("keydown", e => {
   trapTab(e);
+  if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.metaKey) { if (toggleToastFocus()) e.preventDefault(); return; }
   if (!data) return;
-  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || !!document.activeElement?.isContentEditable;
   if (e.key === "Escape") {
+    if (e.isComposing || e.keyCode === 229) return; // Esc that cancels IME input (e.g. Japanese) belongs to the IME
     const top = layers.at(-1);
     if (top) { e.preventDefault(); top.dismiss(); }
     else if (search && document.activeElement === $("#search")) { search = ""; $("#search").value = ""; renderCards(false); }
@@ -1032,7 +1386,7 @@ document.addEventListener("keydown", e => {
   if (mod && k === "s" && top?.el?.doSave) { e.preventDefault(); top.el.doSave(); return; }
   if (mod && k === "f" && top?.el?.find) { e.preventDefault(); top.el.find(); return; }
   if (e.key === "F3" && top?.el?.findStep) { e.preventDefault(); top.el.findStep(e.shiftKey ? -1 : 1); return; }
-  if (mod && k === "l") { e.preventDefault(); lock(); return; }
+  if (mod && k === "l") { e.preventDefault(); lock("manual"); return; }
   if (mod && e.shiftKey && k === "h") { e.preventDefault(); setSetting("privacy", !S().privacy); renderCards(false); return; }
   if (layers.length) return;
   if (mod && k === "k") { e.preventDefault(); openSwitcher(); }
@@ -1042,4 +1396,3 @@ document.addEventListener("keydown", e => {
   else if (mod && k === ",") { e.preventDefault(); showSettings(); }
   else if (e.key === "?" && !typing) { e.preventDefault(); showShortcuts(); }
 });
-

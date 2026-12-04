@@ -1,9 +1,9 @@
-/* RedactPad v1.3 — design tokens, light + dark */
+/* RedactPad 2.0 — design tokens, light + dark */
 :root{
   --bg:#f7f7fa;--surface:#fff;--surface-2:#f1f2f6;--border:#e6e7ed;--border-strong:#d6d9e3;
   --text:#262936;--muted:#747987;--faint:#9b9eaa;
   --accent:#6657dc;--accent-hover:#5646c9;--accent-soft:#efedff;--accent-text:#5b4bc2;
-  --danger:#b64d54;--danger-soft:#fbeeee;--ok:#2f8a57;
+  --danger:#a8434b;--danger-soft:#fbeeee;--ok:#23704a;--ok-soft:#e5f4eb;--warn:#8a5a00;--warn-soft:#fdf1d8;
   --shadow-sm:0 2px 8px #1c1f3014;--shadow-md:0 8px 26px #1c1f3022;--shadow-lg:0 24px 70px #10112144;
   --overlay:#171827aa;--radius:12px;
   --find:#ffd84d99;--find-cur:#ffa133;
@@ -14,10 +14,10 @@
   --bg:#0e0f17;--surface:#171925;--surface-2:#1f2231;--border:#2a2d40;--border-strong:#3a3e57;
   --text:#e9eaf2;--muted:#9a9fb4;--faint:#6f748b;
   --accent:#8b7dff;--accent-hover:#a095ff;--accent-soft:#25224d;--accent-text:#b4abff;
-  --danger:#e57c84;--danger-soft:#3a2024;--ok:#5ccf8e;
+  --danger:#e57c84;--danger-soft:#3a2024;--ok:#5ccf8e;--ok-soft:#173527;--warn:#f0b54a;--warn-soft:#3a2d12;
   --shadow-sm:0 2px 8px #0006;--shadow-md:0 8px 26px #0008;--shadow-lg:0 24px 70px #000b;
   --overlay:#05060bbb;
-  --find:#d9a52a52;--find-cur:#b8620f;
+  --find:#d9a52a52;--find-cur:#9a5310;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -179,10 +179,13 @@ button:disabled{opacity:.6;cursor:wait}
 .empty h2{color:var(--text);margin:18px 0 6px}
 .empty p{margin:0 0 20px}
 
-/* privacy */
-.privacy .card h2,.privacy .boardname,.privacy .crumb b{filter:blur(6px)}
-.privacy .card:hover h2,.privacy .card:focus-visible h2,.privacy .board:hover .boardname{filter:none}
-body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transition:filter .15s}
+/* privacy: .pv marks titles, board names and tags on every surface; privacy mode blurs them until hover or focus */
+.privacy .pv{filter:blur(6px);transition:filter .2s}
+.privacy .pv:hover,.privacy .pv:focus-visible,.privacy :hover>.pv,.privacy :focus-visible>.pv,.privacy :focus-visible .pv,.privacy [aria-selected="true"] .pv,.privacy .pv-reveal .pv{filter:none}
+/* window lost focus (blurOnBlur): every layer is blurred, toasts excepted; panic: everything hidden under the curtain */
+body.away>:not(.toasts){filter:blur(18px) saturate(.6);pointer-events:none;transition:filter .15s}
+body.locking>*{visibility:hidden!important;transition:none!important}
+body.locking::after{content:"";position:fixed;inset:0;z-index:40000;background:var(--bg)}
 
 /* ---------- overlays ---------- */
 .modal{position:fixed;inset:0;background:var(--overlay);display:flex;justify-content:flex-end;z-index:100;animation:fadeIn .2s ease;backdrop-filter:blur(3px)}
@@ -194,9 +197,10 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .paneltop,.panelbottom{padding:16px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px}
 .paneltop{border-bottom:1px solid var(--border)}
 .panelbottom{border-top:1px solid var(--border)}
-.paneltop small{color:var(--faint);letter-spacing:1px;font-weight:700;display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0}
+.paneltop small{color:var(--faint);letter-spacing:1px;font-weight:700;display:flex;align-items:center;gap:8px;flex:1 1 0;min-width:0}
+.panelkind{flex:none;white-space:nowrap}
 .panellabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cardcolor{width:10px;height:10px;border-radius:4px;display:inline-block;border:1px solid #0003}
+.cardcolor{width:10px;height:10px;border-radius:4px;display:inline-block;border:1px solid #0003;flex:none}
 .paneltools{display:flex;gap:2px;align-items:center;flex:none}
 /* find in card */
 .cardfind{display:flex;align-items:center;gap:2px;flex:0 1 300px;min-width:180px;height:36px;padding:0 4px 0 11px;background:var(--bg);border:1px solid var(--border);border-radius:10px;transition:border-color .15s,box-shadow .15s,background .15s}
@@ -211,13 +215,14 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .cardfind .icon-btn .i{width:15px;height:15px}
 .cardfind .icon-btn:disabled{opacity:.35;cursor:default}
 .cardfind:not(.active) .cf-count,.cardfind:not(.active) .icon-btn,.cardfind.active .cf-key,.cardfind:focus-within .cf-key{display:none}
-.dirty{width:8px;height:8px;border-radius:50%;background:#e69f00;margin-right:6px;animation:pulse 1.4s infinite}
+.dirty{width:8px;height:8px;border-radius:50%;background:#e69f00;margin-right:2px;flex:none;animation:pulse 1.4s infinite}
 .panelbody{padding:28px 34px;overflow:auto;flex:1;position:relative;scrollbar-gutter:stable}
 .panel.dropping::after{content:"Drop files to attach";position:absolute;inset:10px;z-index:5;border:2px dashed var(--accent);border-radius:16px;background:var(--accent-soft);opacity:.96;display:grid;place-items:center;color:var(--accent-text);font-weight:700;font-size:18px;animation:fadeIn .15s;pointer-events:none}
 .title{width:100%;border:0;outline:0;font-size:32px;font-weight:700;margin-bottom:14px;background:transparent;letter-spacing:-.5px}
 .bodywrap{position:relative}
 .body,.body-mirror{display:block;width:100%;margin:0;padding:2px;border:0;font-size:17px;line-height:1.8;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;letter-spacing:normal;word-spacing:normal;tab-size:8}
 .body{position:relative;z-index:1;min-height:300px;resize:none;overflow:hidden;outline:0;background:transparent}
+.panel:not(.viewonly) .body{overflow-y:auto;overflow-x:hidden;scrollbar-width:none} /* auto (it never scrolls: grow() keeps it at full height) so PageUp/PageDown move the caret */
 .panel.viewonly .body{min-height:120px}
 .body-mirror{position:absolute;inset:0;color:transparent;pointer-events:none;overflow:hidden;user-select:none}
 .body-mirror.stale{display:none}
@@ -239,14 +244,14 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .acount{font-size:12px;line-height:1;color:var(--accent-text);background:var(--accent-soft);border-radius:20px;padding:4px 8px;font-variant-numeric:tabular-nums}
 .attachbtn{border:1px solid var(--border-strong);border-radius:9px;padding:8px 12px;background:var(--surface);display:flex;align-items:center;gap:7px;font-weight:600;font-size:14px;transition:all .15s}
 .attachbtn:hover{border-color:var(--accent);color:var(--accent)}
-.files{display:grid;gap:8px}
+.files{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
 .noattach{color:var(--faint);font-size:14px;margin:0}
 .dropzone{width:100%;border:1.5px dashed var(--border-strong);border-radius:12px;background:transparent;color:var(--muted);padding:22px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:14px;transition:border-color .15s,color .15s,background .15s}
 .dropzone:hover{border-color:var(--accent);color:var(--accent-text);background:var(--accent-soft)}
 .dropzone b{color:var(--accent-text)}
 .dropzone small{color:var(--faint);font-size:12px}
 .file{display:flex;gap:10px;align-items:center;background:var(--surface-2);padding:10px 12px;border-radius:10px;animation:pop .25s var(--ease)}
-.file .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file .name{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .file small,.image-caption small{color:var(--faint)}
 .file button,.image-caption button{border:0;background:none;color:var(--muted);border-radius:6px;padding:4px 6px;font-size:13px}
 .file button:hover,.image-caption button:hover{color:var(--accent);background:var(--accent-soft)}
@@ -295,7 +300,7 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .stat b{font-size:22px;display:block;font-variant-numeric:tabular-nums}
 .stat small{color:var(--muted);font-size:12px}
 .sc-list{display:grid;gap:2px}
-.sc{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);font-size:14.5px}
+.sc{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px}
 .sc:last-child{border-bottom:0}
 .sc span:last-child{display:flex;gap:4px}
 
@@ -349,11 +354,91 @@ body.away #app>.shell{filter:blur(18px) saturate(.6);pointer-events:none;transit
 .toast.info .i{color:#9ec5ff}
 .toast-action{border:0;background:#ffffff1f;color:#fff;font:inherit;font-weight:700;font-size:13px;padding:6px 12px;border-radius:8px;margin-left:4px;cursor:pointer}
 .toast-action:hover{background:#ffffff33}
-.toast-action:focus-visible{outline:2px solid #fff;outline-offset:2px}
-.locking #app{visibility:hidden}
+.toast-action:focus-visible,.toast-action:focus{outline:2px solid #fff;outline-offset:2px}
 /* panel slots that features fill in; empty ones take no space */
-.panel-notice:empty,.tplchips:empty,.cardinfo:empty,.cardfields:empty,.cardopts:empty,.draftchip:empty{display:none}
+.panel-notice:empty,.tplchips:empty,.cardinfo:empty,.cardfields:empty,.cardtools:empty,.draftchip:empty{display:none}
 .attachment-image.missing .image-open{background:var(--surface-2);min-height:64px}
 .attachment-image.missing .image-open::after{content:"File missing";color:var(--muted);font-size:13px}
 .lightbox-missing{color:#fff;opacity:.8}
 .confirm-dialog p{overflow-wrap:anywhere}
+
+/* layering (spec section 0): .modal 100 · confirm 200 · menus, suggestion lists, lightbox 10000 · toasts 30000 · lock curtain 40000 */
+.modal.confirm{z-index:200}
+:root[data-theme=dark] .body-mirror mark.cur,:root[data-theme=dark] .files mark.cur{box-shadow:0 0 0 2px #ffa133}
+.board-menu button:disabled{opacity:.45;cursor:default}
+.board-menu button:disabled:hover{background:transparent}
+.spinner.dark{border-color:var(--border-strong);border-top-color:var(--accent)}
+.file.missing .name{color:var(--muted)}
+.att-missing{color:var(--danger)!important;font-weight:600}
+
+/* shared components: chips, badges, banners, list rows */
+.chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);border-radius:999px;padding:4px 10px;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap}
+.chip .i{width:14px;height:14px}
+.chip.sm{padding:2px 8px;font-size:12px}
+.chip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
+button.chip{cursor:pointer;transition:background .15s,border-color .15s}
+button.chip:hover{border-color:var(--accent)}
+.badge{display:inline-flex;align-items:center;gap:4px;border-radius:6px;padding:2px 7px;font-size:11.5px;font-weight:700;line-height:1.4;white-space:nowrap;background:var(--surface-2);color:var(--text)}
+.badge .i{width:12px;height:12px}
+.badge.soon{background:var(--warn-soft);color:var(--warn)}
+.badge.overdue{background:var(--danger-soft);color:var(--danger)}
+.badge.ok{background:var(--ok-soft);color:var(--ok)}
+.banners{flex:none;display:grid}
+.banners:empty{display:none}
+.banner{display:flex;align-items:center;gap:12px;padding:10px 32px;border-bottom:1px solid var(--border);font-size:14px;background:var(--surface-2);color:var(--text);animation:fadeIn .2s}
+.banner>.i{flex:none;width:18px;height:18px}
+.banner-text{flex:1;min-width:0;line-height:1.45}
+.banner-actions{display:flex;gap:6px;align-items:center;flex:none}
+.banner-btn{border:1px solid currentColor;background:transparent;color:inherit;border-radius:8px;padding:6px 11px;font-size:13px;font-weight:700}
+.banner-btn:hover{background:#0000000f}
+.banner .banner-x{width:30px;height:30px;color:inherit}
+.banner.info{background:var(--accent-soft);color:var(--accent-text)}
+.banner.warn{background:var(--warn-soft);color:var(--warn)}
+.banner.error{background:var(--danger-soft);color:var(--danger)}
+.list-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:var(--surface-2);min-width:0}
+.list-row+.list-row{margin-top:6px}
+.list-row>.grow,.list-row .list-main{flex:1;min-width:0}
+.list-row small{color:var(--muted)}
+
+/* link confirm */
+.link-host{margin:0 0 4px!important;color:var(--text)!important;font-size:16px!important;overflow-wrap:anywhere}
+.link-url{margin:0 0 4px!important;font-size:13px!important;overflow-wrap:anywhere;color:var(--muted)}
+
+/* settings: rail + panes, fixed header and footer */
+.dialog.settings{width:min(760px,100%);height:min(600px,calc(100vh - 40px));padding:0;display:flex;flex-direction:column;overflow:hidden}
+.set-head{padding:22px 26px 12px;border-bottom:1px solid var(--border);flex:none}
+.set-head h2{margin:0 0 2px;font-size:21px}
+.set-head p{margin:0;color:var(--muted);font-size:13.5px}
+.set-main{flex:1;min-height:0;display:flex}
+.set-rail{flex:0 0 172px;padding:12px 10px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:2px;background:var(--bg)}
+.set-rail button{border:0;background:transparent;text-align:left;padding:10px 12px;border-radius:9px;color:var(--muted);font-weight:600;font-size:14.5px;display:flex;gap:10px;align-items:center}
+.set-rail button .i{width:17px;height:17px}
+.set-rail button:hover{background:var(--surface-2);color:var(--text)}
+.set-rail button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-text)}
+.set-pane{flex:1;min-width:0;overflow:auto;padding:4px 24px 10px}
+.set-pane[hidden]{display:none}
+.set-row{padding:11px 0}
+.set-text{min-width:0}
+.set-btns{display:flex;gap:8px;flex:none}
+.set-row .secondary{padding:9px 13px;font-size:14px;white-space:nowrap;flex:none}
+.set-warn{color:var(--danger)!important;font-weight:600}
+.set-warn:empty{display:none!important}
+.set-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 26px;border-top:1px solid var(--border)}
+.set-foot .meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg button:focus-visible{outline-offset:0}
+button.switch{border:0;padding:0;background:transparent;cursor:pointer}
+.switch[aria-checked="true"] i{background:var(--accent)}
+.switch[aria-checked="true"] i::after{transform:translateX(18px)}
+button.switch:focus-visible{outline:none}
+button.switch:focus-visible i{outline:2px solid var(--accent);outline-offset:2px}
+
+/* shortcuts: two columns so the list fits 900×650 */
+.dialog.sc-dialog{width:min(720px,100%)}
+.sc-dialog .sc-list{grid-template-columns:1fr 1fr;column-gap:28px}
+.sc-dialog .sc:nth-last-child(2){border-bottom:0}
+.sc-or{color:var(--faint);padding:0 3px;align-self:center}
+.sc-off{color:var(--faint);font-size:12.5px}
+
+/* unlock screen */
+.gate-portable:empty{display:none}
+.gate-upgrade{font-size:14px;color:var(--text)}

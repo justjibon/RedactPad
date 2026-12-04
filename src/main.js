@@ -347,8 +347,9 @@ ipcMain.handle("vault:locate", h(async () => {
   const file = await pickExistingVault("Locate your vault", path.dirname(s0.file));
   if (!file) return { ok: false, canceled: true };
   return withSession(async s => {
-    await vault.relocate(s.state, file);
+    const r = await vault.relocate(s.state, file);
     s.file = file;
+    if (typeof r?.storeName === "string" && r.storeName) s.storeName = r.storeName;
     return { ok: true, file };
   });
 }));
@@ -382,7 +383,7 @@ ipcMain.handle("backup:restore", h(async (name, password) => {
   return withSession(async s => {
     const r = await vault.restoreBackup(s.state, name, password || undefined, { onProgress: progress("restore") });
     if (r?.needsPassword) return { ok: false, needsPassword: true, error: "This backup was made before you changed your password. Enter the password it was made with." };
-    return { ok: true, data: r.data };
+    return { ok: true, data: r.data, ...(Array.isArray(r.missing) ? { missing: r.missing } : {}) };
   });
 }));
 

@@ -632,10 +632,15 @@ test("locateVault: canceled, mismatch, success updates the session file", async 
   t.V.seed("/b/other.enc", "x", DATA);
   t.E.dialog.next.push({ canceled: false, filePaths: ["/b/other.enc"] });
   assert.equal((await t.invoke("vault:locate")).code, "mismatch");
-  t.V.vaults.set(path.resolve("/c/home.enc"), t.V.vaults.get(path.resolve("/a/home.enc")));
-  t.E.dialog.next.push({ canceled: false, filePaths: ["/c/home.enc"] });
-  assert.deepEqual(await t.invoke("vault:locate"), { ok: true, file: "/c/home.enc" });
+  const dir = tmp(), moved = path.join(dir, "moved.enc");
+  t.V.vaults.set(moved, t.V.vaults.get(path.resolve("/a/home.enc")));
+  t.E.dialog.next.push({ canceled: false, filePaths: [moved] });
+  assert.deepEqual(await t.invoke("vault:locate"), { ok: true, file: moved });
   assert.equal(t.E.dialog.calls.at(-1)[1].defaultPath, "/a");
+  fs.mkdirSync(path.join(dir, "moved files"));
+  assert.deepEqual(await t.invoke("store:show"), { ok: true }, "the store name relocate returned is used");
+  assert.deepEqual(t.E.shell.paths, [path.join(dir, "moved files")]);
+  assert.equal((await t.invoke("vault:save", DATA)).ok, true);
 });
 
 test("exportBackup: folder dialog, progress, result; changePassword errors", async () => {

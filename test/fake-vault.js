@@ -114,6 +114,7 @@ function createFakeVault() {
     const v = fv.vaults.get(path.resolve(file));
     if (!v || v.id !== rec(state).id) throw new VaultError("mismatch", "This is a different vault. Choose the file you were working on.");
     state.file = path.resolve(file);
+    return { storeName: path.basename(file, ".enc") + " files" };
   };
   fv.inspect = async file => {
     try {

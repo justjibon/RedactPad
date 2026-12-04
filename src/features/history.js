@@ -154,20 +154,42 @@ function showHistory(ctx) {
 
 /* ---------- drafts (F7) ----------
    Edit mode: 3 s after the last change and at least every 15 s while typing, a dirty editor is kept as data.drafts[key] and the
-   vault is saved quietly. Saving, discarding or deleting the card removes the draft; every lock reason writes a final one. */
+   vault is saved quietly. Saving, discarding or deleting the card removes the draft; every lock reason writes a final one.
+   Nothing is ever overwritten: when the card already has a draft this panel did not write (not restored or discarded yet), the
+   new draft keeps it as `older` (a chain, newest first). Discarding a draft brings back the one below it. */
 const histTiming = { idle: 3000, max: 15000, retry: 10000 };
-const histPanels = new WeakMap(); // ctx → {pending: an older draft not yet restored or discarded, wrote: this panel wrote a draft}
+const histPanels = new WeakMap(); // ctx → {wrote: data.drafts[key] is this panel's own draft (it wrote it, or was opened from it)}
 
-// Remove the draft for this key from data.drafts. Returns true if one was removed (the caller saves).
+// Remove the draft for this key (and any older ones it keeps) from data.drafts. Returns true if one was removed (the caller saves).
 function clearDraft(key) { if (!data?.drafts?.[key]) return false; delete data.drafts[key]; return true; }
+const histOwned = ctx => !!histPanels.get(ctx)?.wrote;
+// The newest draft of this card that the panel does not own: what #notice offers to Restore / Discard.
+const histBase = ctx => { const d = data?.drafts?.[ctx.draftKey]; return (histOwned(ctx) ? d?.older : d) || null; };
+// Take draft d out of the card's chain; the draft it kept as `older` takes its place. Returns true if it was found.
+function histDropDraft(key, d) {
+  let parent = null, cur = data?.drafts?.[key];
+  while (cur && cur !== d) { parent = cur; cur = cur.older; }
+  if (!cur) return false;
+  if (parent) { if (cur.older) parent.older = cur.older; else delete parent.older; }
+  else if (cur.older) data.drafts[key] = cur.older; else delete data.drafts[key];
+  return true;
+}
+// The panel lets go of its own draft (Save, Cancel → Discard, every change undone); older drafts it kept stay. True if changed.
+function histReleaseDraft(ctx) {
+  const st = histPanels.get(ctx), d = data?.drafts?.[ctx.draftKey];
+  if (!st?.wrote) return false;
+  st.wrote = false;
+  return !!d && histDropDraft(ctx.draftKey, d);
+}
 // Synchronously store the open editor's unsaved content as a draft (lock() saves the vault right after).
 function writeDraft(ctx) {
   if (!data || !ctx || ctx.viewOnly || ctx.isClosed?.() || !editing) return false;
-  const st = histPanels.get(ctx);
-  if (st?.pending) return false; // an older draft waits for Restore or Discard: never overwrite it
+  if (ctx.committing || histCommitted()) return false; // Save / Create card has started: the content is in the card already
+  let st = histPanels.get(ctx); if (!st) histPanels.set(ctx, st = { wrote: false });
+  const older = histBase(ctx); // an unresolved older draft is kept inside the new one
   data.drafts ||= {};
-  data.drafts[ctx.draftKey] = { key: ctx.draftKey, cardId: ctx.cardId || "", boardId: ctx.board?.id || "", at: Date.now(), card: { ...histContent(editing), pinned: !!editing.pinned } };
-  if (st) st.wrote = true;
+  data.drafts[ctx.draftKey] = { key: ctx.draftKey, cardId: ctx.cardId || "", boardId: ctx.board?.id || "", at: Date.now(), card: { ...histContent(editing), pinned: !!editing.pinned }, ...(older ? { older } : {}) };
+  st.wrote = true;
   return true;
 }
 const histCommitted = () => !!editing && !!data && data.boards.some(b => b.cards.includes(editing)); // the editor's copy was saved into a board
@@ -177,37 +199,53 @@ function histSyncBanner() { // refresh the main-view banner while it shows
   if (!data || !banners.has("drafts")) return;
   if (!histDrafts().length) hideBanner("drafts"); else recoverDrafts();
 }
-async function histDiscard(d) {
-  const title = d.card.title.trim() || (d.key.startsWith("new:") ? "a new card" : "Untitled card"), e = epoch;
-  if (!await askToConfirm({ title: "Discard unsaved changes?", text: `The unsaved changes to “${title}” will be deleted.`, confirmLabel: "Discard" })) return false;
+// Confirm, then discard draft d of the card `key` (an older draft it kept takes its place).
+async function histDiscard(d, key = d.key) {
+  const title = d.card.title.trim() || (key.startsWith("new:") ? "a new card" : "Untitled card"), e = epoch;
+  if (!await askToConfirm({ title: "Discard unsaved changes?", text: `The unsaved changes to “${title}” from ${histWhen(d.at)} will be deleted.`, confirmLabel: "Discard" })) return false;
   if (!live(e)) return false;
-  if (clearDraft(d.key)) save({ quiet: true });
+  if (histDropDraft(key, d)) save({ quiet: true });
   histSyncBanner();
   return true;
 }
-// The #notice banner of a card that has a draft: Restore (edit mode with the draft, dirty) / Discard.
-function histNotice(ctx, d, resolved) {
-  const el = ctx.q("#notice");
-  el.innerHTML = `<div class="banner warn hist-notice" role="status">${ico("alert")}<span class="banner-text">This card has unsaved changes from ${esc(histWhen(d.at))}.</span><span class="banner-actions"><button type="button" class="banner-btn" data-hn="restore">Restore</button><button type="button" class="banner-btn" data-hn="discard">Discard</button></span></div>`;
-  el.querySelector('[data-hn="restore"]').onclick = () => { const cur = data?.drafts?.[d.key]; if (cur && !ctx.isClosed()) ctx.reopenEdit({ draft: clone(cur) }); };
+// The #notice banner of a card with a draft the panel does not own: Restore (edit mode with the draft, dirty) / Discard.
+function histNotice(ctx) {
+  const el = ctx.q("#notice"), d = histBase(ctx); if (!el || ctx.isClosed()) return;
+  if (!d) {
+    if (!el.innerHTML) return;
+    el.innerHTML = "";
+    if (ctx.viewOnly && !data?.drafts?.[ctx.cardId]) ctx.q("#noteview")?.querySelectorAll(".note-cb").forEach(cb => { cb.disabled = false; }); // checklists work again
+    return;
+  }
+  const text = histOwned(ctx) ? `An older draft of this card from ${histWhen(d.at)} is also kept.` : `This card has unsaved changes from ${histWhen(d.at)}.`;
+  el.innerHTML = `<div class="banner warn hist-notice" role="status">${ico("alert")}<span class="banner-text">${esc(text)}</span><span class="banner-actions"><button type="button" class="banner-btn" data-hn="restore">Restore</button><button type="button" class="banner-btn" data-hn="discard">Discard</button></span></div>`;
+  el.querySelector('[data-hn="restore"]').onclick = async () => {
+    const cur = histBase(ctx), e = epoch; if (!cur || ctx.isClosed()) return;
+    if (ctx.isDirty() && !await askToConfirm({ title: "Restore this draft?", text: `Replace your changes with the draft from ${histWhen(cur.at)}?`, confirmLabel: "Replace", danger: false })) return;
+    if (!live(e) || ctx.isClosed() || histBase(ctx) !== cur) return;
+    const st = histPanels.get(ctx); if (st) st.wrote = false;
+    data.drafts[ctx.draftKey] = cur; // the restored draft becomes the card's draft (replacing what was typed here, as confirmed)
+    ctx.reopenEdit({ draft: clone(cur) });
+  };
   el.querySelector('[data-hn="discard"]').onclick = async () => {
-    if (!await histDiscard(d) || ctx.isClosed()) return;
-    el.innerHTML = ""; resolved();
-    (ctx.viewOnly ? ctx.q("#edit") : ctx.q("#body"))?.focus({ preventScroll: true });
+    const cur = histBase(ctx); if (!cur) return;
+    if (!await histDiscard(cur, ctx.draftKey) || ctx.isClosed()) return;
+    histNotice(ctx); // an even older draft, if there is one, shows next
+    (histBase(ctx) ? el.querySelector('[data-hn="restore"]') : ctx.viewOnly ? ctx.q("#edit") : ctx.q("#body"))?.focus({ preventScroll: true });
   };
 }
 // Card panel: autosave timer, "Unsaved · draft kept 14:02" chip (#draftchip) and the draft banner (#notice).
 function wireDrafts(ctx) {
   if (!data) return;
   const key = ctx.draftKey, e = epoch, chip = ctx.q("#draftchip"), from = ctx.opts?.draft;
-  const st = { pending: !from && !ctx.isNew && data.drafts?.[key] ? data.drafts[key] : null, wrote: !!from };
+  const st = { wrote: !!from };
   let timer = 0, since = 0, errShown = false;
   histPanels.set(ctx, st);
-  if (st.pending) histNotice(ctx, st.pending, () => { st.pending = null; if (!ctx.viewOnly && ctx.isDirty()) schedule(); });
+  histNotice(ctx);
   ctx.onClose(() => {
     clearTimeout(timer); timer = 0;
     if (!live(e)) return; // locking: the draft stays
-    if (!ctx.viewOnly && st.wrote && !ctx.isDirty() && !histCommitted() && clearDraft(key)) save({ quiet: true }); // closed after undoing every change
+    if (!ctx.viewOnly && st.wrote && !ctx.isDirty() && !histCommitted() && histReleaseDraft(ctx)) save({ quiet: true }); // closed after undoing every change
     histSyncBanner();
   });
   if (ctx.viewOnly) return;
@@ -217,18 +255,18 @@ function wireDrafts(ctx) {
   };
   if (from) setChip("Unsaved · draft kept " + hhmm(from.at));
   function schedule() {
-    if (st.pending || ctx.isClosed() || !live(e)) return;
+    if (ctx.isClosed() || !live(e)) return;
     const now = Date.now(); if (!since) since = now;
     clearTimeout(timer); timer = setTimeout(tick, Math.max(0, Math.min(histTiming.idle, since + histTiming.max - now)));
   }
   async function tick() {
     timer = 0; since = 0;
-    if (!live(e) || ctx.isClosed() || st.pending || histCommitted()) return;
-    if (!ctx.isDirty()) { if (st.wrote && clearDraft(key)) { st.wrote = false; save({ quiet: true }); } setChip(""); return; }
+    if (!live(e) || ctx.isClosed() || histCommitted()) return;
+    if (!ctx.isDirty()) { if (histReleaseDraft(ctx)) save({ quiet: true }); setChip(""); return; }
     if (!writeDraft(ctx)) return;
     const r = await save({ quiet: true });
     if (!live(e) || ctx.isClosed()) return;
-    if (r?.ok) { if (data.drafts[key]) setChip("Unsaved · draft kept " + hhmm(data.drafts[key].at)); }
+    if (r?.ok) { if (data.drafts[key] && histOwned(ctx)) setChip("Unsaved · draft kept " + hhmm(data.drafts[key].at)); }
     else if (r?.code !== "locked") {
       setChip("Draft not saved — retrying", true);
       if (!errShown) { errShown = true; toast("Couldn't save a draft of your changes. RedactPad will keep trying.", "error"); }
@@ -259,13 +297,13 @@ function histReview() {
       const isNew = d.key.startsWith("new:"), loc = isNew ? null : histFind(d.cardId || d.key);
       const bd = loc?.b || data.boards.find(b => b.id === d.boardId) || board();
       const title = d.card.title.trim() || (isNew ? "New card" : "Untitled card");
-      return `<div class="list-row hist-draft" role="group" aria-label="${esc(title)}"><span class="hist-draft-ico">${ico(isNew ? "plus" : "edit")}</span><div class="list-main"><b class="pv">${esc(title)}</b><small><span class="pv">${esc(bd.name)}</span>${isNew ? " · new card" : ""} · ${esc(fmtDateTime(d.at))}</small></div>
+      return `<div class="list-row hist-draft" role="group" aria-label="${esc(title)}"><span class="hist-draft-ico">${ico(isNew ? "plus" : "edit")}</span><div class="list-main"><b class="pv">${esc(title)}</b><small><span class="pv">${esc(bd.name)}</span>${isNew ? " · new card" : ""} · ${esc(fmtDateTime(d.at))}${d.older ? " · an older draft is kept too" : ""}</small></div>
         <button type="button" class="secondary" data-hd-discard="${esc(d.key)}">Discard</button><button type="button" class="primary" data-hd-restore="${esc(d.key)}">Restore</button></div>`;
     }).join("");
     q("#hdList").querySelectorAll("[data-hd-restore]").forEach(btn => btn.onclick = () => { closeLayer(wrap); histRestoreDraft(btn.dataset.hdRestore); });
     q("#hdList").querySelectorAll("[data-hd-discard]").forEach(btn => btn.onclick = async () => {
       const d = data?.drafts?.[btn.dataset.hdDiscard]; if (!d) return;
-      if (await histDiscard(d) && live(e) && wrap.isConnected) { draw(); (q("#hdList button.primary") || q("#hdClose"))?.focus(); }
+      if (await histDiscard(d, btn.dataset.hdDiscard) && live(e) && wrap.isConnected) { draw(); (q("#hdList button.primary") || q("#hdClose"))?.focus(); }
     });
   };
   draw();

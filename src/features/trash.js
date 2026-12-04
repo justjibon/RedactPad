@@ -200,7 +200,7 @@ async function showRestoreBackups() {
   const rows = list.map((b, i) => `<label class="list-row trash-bk"><input type="radio" name="trashBk" value="${i}" ${i ? "" : "checked"}><span class="list-main"><b>${esc(label(b))}${b.kind === "before-restore" ? ` <span class="badge">Before a restore</span>` : ""}</b><small>${esc(trashBkLine(b, /^(Today|Yesterday)$/.test(label(b)) ? trashDay(dayOf(b)) : ""))}</small></span></label>`).join("");
   const wrap = modal(`<h2 id="trashBkT">Restore a daily backup</h2>${list.length
     ? `<p>Restoring replaces all your current notes with the backup. Your current notes are saved as a backup first.</p><div class="trash-bks" role="radiogroup" aria-labelledby="trashBkT">${rows}</div><div class="dialog-error" id="trashBkErr" role="alert"></div><div class="dialog-actions"><button type="button" class="secondary" id="trashBkCancel">Cancel</button><button type="button" class="primary" id="trashBkGo">${ico("history")} Restore this backup</button></div>`
-    : `<p>There are no daily backups yet. RedactPad keeps one for each day you use it, starting with your next save.</p><div class="dialog-actions"><button type="button" class="primary" id="trashBkCancel">OK</button></div>`}`, { dialogCls: "trash-bk-dialog", wide: true });
+    : `<p>There are no daily backups yet. RedactPad keeps one for each day you use it, starting with your next save.</p><div class="dialog-actions"><button type="button" class="primary" id="trashBkCancel">OK</button></div>`}`, { dialogCls: "trash-bk-dialog", wide: true, dismiss: () => { if (!wrap.restoring) closeLayer(wrap); } }); // Esc / backdrop do nothing while restoring
   wrap.querySelector(".dialog").setAttribute("aria-labelledby", "trashBkT");
   wrap.querySelector("#trashBkCancel").onclick = () => closeLayer(wrap);
   if (!list.length) return;
@@ -221,20 +221,23 @@ async function trashRunRestore(wrap, b, day, e, pw, err) {
   btn.disabled = cancel.disabled = true; btn.innerHTML = `<span class="spinner"></span> Restoring…`; err("");
   const stop = watchProgress("restore", p => { if (btn.isConnected && btn.disabled) btn.innerHTML = `<span class="spinner"></span> Restoring… ${pct(p)}%`; });
   let r;
-  try { r = await window.atlas.restoreBackup(b.name, pw ?? undefined); } finally { stop(); }
-  if (!live(e) || !wrap.isConnected) return; // locked meanwhile: the vault on disk is main's business now
+  wrap.restoring = restoring = true;
+  try { r = await window.atlas.restoreBackup(b.name, pw ?? undefined); } finally { stop(); wrap.restoring = restoring = false; }
+  if (!live(e)) return; // locked meanwhile: the vault on disk is main's business now
+  const shown = wrap.isConnected; // main may have restored already: the result is applied even if the dialog is gone
   btn.disabled = cancel.disabled = false; btn.innerHTML = idle;
   if (r?.needsPassword) { // check before ok: the mock answers {ok:true, needsPassword:true}, main {ok:false, needsPassword:true}
+    if (!shown) return; // nothing was restored
     if (pw != null) { err("That password didn't open this backup."); wrap.querySelector("#trashBkPw")?.select(); return; }
     trashAskOldPassword(wrap, b, day, e, err); return;
   }
-  if (!r?.ok || !obj(r.data)) { err(r?.error || "Could not restore this backup."); wrap.querySelector("#trashBkPw")?.select(); return; }
-  closeLayer(wrap);
+  if (!r?.ok || !obj(r.data)) { if (shown) { err(r?.error || "Could not restore this backup."); wrap.querySelector("#trashBkPw")?.select(); } else toast(r?.error || "Could not restore this backup.", "error"); return; }
+  if (shown) closeLayer(wrap);
   const keep = view;
   data = normalize(r.data);
   trashSession = { e: epoch, list: [] };
   missingAtts = new Set(Array.isArray(r.missing) ? r.missing : []);
-  if (missingAtts.size) { const n = missingAtts.size; showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is" : "s are"} missing. They should be in the folder “${storeName || "files"}” next to your vault.` }); }
+  if (missingAtts.size) { const n = missingAtts.size; showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is missing. It should" : "s are missing. They should"} be in the folder “${storeName || "files"}” next to your vault.` }); }
   else hideBanner("missing");
   board(); // boardId stays when that board exists in the backup, else the first board
   view = keep.type === "tag" || keep.type === "smart" ? keep : { type: "board" };

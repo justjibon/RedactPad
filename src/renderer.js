@@ -196,10 +196,13 @@ const normBoard = b => ({
   cards: (Array.isArray(b.cards) ? b.cards : []).filter(obj).map(normCard)
 });
 const DRAFT_KEY = /^(new:)?[\w-]{1,64}$/;
-function normDraft(d, key, now) { // null when invalid
+function normDraft(d, key, now, depth = 0) { // null when invalid; `older` (an older draft of the same card it keeps) is normalized too
   key = typeof key === "string" ? key : d?.key;
   if (typeof key !== "string" || !DRAFT_KEY.test(key) || !obj(d) || !obj(d.card)) return null;
-  return { ...d, key, cardId: str(d.cardId, 64), boardId: str(d.boardId, 64), at: num(d.at, now), card: { ...normContent(d.card, now), pinned: !!d.card.pinned } };
+  const n = { ...d, key, cardId: str(d.cardId, 64), boardId: str(d.boardId, 64), at: num(d.at, now), card: { ...normContent(d.card, now), pinned: !!d.card.pinned } };
+  const older = depth < 50 && obj(d.older) ? normDraft(d.older, key, now, depth + 1) : null;
+  if (older) n.older = older; else delete n.older;
+  return n;
 }
 function normSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(obj(raw) ? raw : {}) };
@@ -828,7 +831,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
       if (dirty && !await askToConfirm({ title: "Discard changes?", text: "This card has unsaved changes. Close without saving?", confirmLabel: "Discard" })) return;
       if (closed) return;
       closeLayer(wrap); renderCards(false); focusTile(cardId);
-      if (dirty && clearDraft(draftKey)) persist();
+      if (dirty && histReleaseDraft(ctx)) persist(); // only this panel's own draft: an older one it never restored stays
     }
   });
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
@@ -849,10 +852,12 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     finder: null // set below
   };
   const commit = async (silent) => {
+    ctx.committing = true; // F7: from here on lock() drafts nothing (the content is in the card)
     editing.title = editing.title.trim() || "Untitled card"; editing.updated = Date.now();
-    const cb = board(), idx = cb.cards.findIndex(c => c.id === editing.id);
+    // an existing card is found by id across boards (a toast action may have switched boardId); a new card goes to the panel's board
+    const loc = isNew ? null : histFind(editing.id), cb = loc?.b || (data.boards.includes(b) ? b : board()), idx = cb.cards.findIndex(c => c.id === editing.id);
     if (idx < 0) cb.cards.unshift(editing); else { recordVersion(cb.cards[idx], editing); cb.cards[idx] = editing; }
-    clearDraft(draftKey);
+    histReleaseDraft(ctx); // an older draft this panel doesn't own stays: the notice offers it next time
     return persist(silent || (isNew && ctx.quietCreate) ? "" : isNew ? "Card created" : "Card saved"); // O1: smart lists toast "Card created in <board>" themselves
   };
   activeEditor = {
@@ -898,7 +903,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     };
     q("#save").onclick = doSave; wrap.doSave = doSave;
     // Delete with unsaved changes trashes what is on screen (deleteCard keeps the last saved content as a history version).
-    if (!isNew) q("#delete").onclick = async () => { if (await deleteCard(board(), cardId, isDirty() ? { content: clone(editing) } : undefined)) { if (!closed) closeLayer(wrap); if (clearDraft(draftKey)) persist(); } };
+    if (!isNew) q("#delete").onclick = async () => { if (await deleteCard(histFind(cardId)?.b || board(), cardId, isDirty() ? { content: clone(editing) } : undefined)) { if (!closed) closeLayer(wrap); if (clearDraft(draftKey)) persist(); } };
     // drag & drop files anywhere on the panel (the overlay stays in view however far you've scrolled) + paste images;
     // text drags are left alone so they still work in the note, the title and the find box
     const panel = q(".panel"), hasFiles = e => !!e.dataTransfer?.types?.includes("Files");
@@ -1475,7 +1480,7 @@ async function afterUnlock(r, created, upgradeInfo) {
   }
   if (missingAtts.size) {
     const n = missingAtts.size;
-    showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is" : "s are"} missing. They should be in the folder “${storeName || "files"}” next to your vault.` });
+    showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is missing. It should" : "s are missing. They should"} be in the folder “${storeName || "files"}” next to your vault.` });
   }
   for (const fn of [purgeTrash, recoverDrafts, dueSoonToast]) { if (!ok()) return; try { await fn(); } catch (err) { console.error(err); } }
 }
@@ -1487,6 +1492,7 @@ const LOCK_MESSAGES = {
 // lock(reason): idle | minimize | sleep | screen | panic | quit | manual (Ctrl+L). A dirty editor becomes a draft (never committed),
 // then a quiet save, lockVault, onLock callbacks, close layers, reset, gate. Panic hides everything synchronously first.
 let locking = false, lockReason = "";
+let restoring = false; // a backup restore is running in main (trash.js trashRunRestore): a lock must not save the old notes over it
 async function lock(reason = "manual", { discard = false } = {}) {
   if (reason === "panic") { // before any guard: hide the screen now, tell main once the cover is painted
     document.body.classList.add("locking");
@@ -1502,7 +1508,7 @@ async function lock(reason = "manual", { discard = false } = {}) {
   const e = ++epoch; // stops every continuation that captured the old epoch
   try {
     if (activeEditor?.isDirty() && activeEditor.hasContent()) { try { activeEditor.draft(); } catch (err) { console.error(err); } } // F7: kept as an encrypted draft
-    if (!discard) await save({ quiet: true });
+    if (!discard && !restoring) await save({ quiet: true }); // during a restore the file on disk is newer than what is on screen
     if (e !== epoch) return; // main wiped the session meanwhile (onLocked)
     saveClosed = true; // nothing saves after lockVault
     await window.atlas.lockVault();

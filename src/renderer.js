@@ -918,7 +918,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   q("#copy").onclick = async () => { await window.atlas.copyText(cardCopyText(editing), S().clipClear); toast(S().clipClear ? `Copied · clipboard clears in ${S().clipClear}s` : "Copied"); };
   q("#pin").onclick = () => {
     editing.pinned = !editing.pinned; q("#pin").classList.toggle("on", editing.pinned); q("#pin").setAttribute("aria-pressed", editing.pinned);
-    if (viewOnly && found) { found.pinned = editing.pinned; persist(editing.pinned ? "Pinned to top" : "Unpinned"); renderCards(false); } // view mode: pinning saves right away
+    if (viewOnly && found) { found.pinned = editing.pinned; persist(editing.pinned ? "Pinned to top" : "Unpinned"); renderNav(); renderCards(false); } // view mode: pinning saves right away
     ctx.changed();
   };
   q("#history").onclick = () => { if (!isDirty()) showHistory(ctx); };

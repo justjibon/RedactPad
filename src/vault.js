@@ -682,7 +682,7 @@ async function upgrade(ctx, buf, data, from, atts, head) {
   const salt = crypto.randomBytes(16), key = await keyFor(ctx, salt, KDF3);
   const sys = { vaultId, keys, stores: [storeName], orphans: {}, created: t, savedAt: t, upgradedAt: t };
   const s = seal(vaultId, key, salt, JSON.stringify({ data, sys }));
-  if (s.buf.length > LIMITS.vault) throw E("too-big", "This vault is too large to upgrade (over 64 MB without its attachments).");
+  if (s.buf.length > LIMITS.vault) throw E("io", "This vault is too large to upgrade (over 64 MB without its attachments).");
   try { await writeFileSafe(ctx.file, s.buf); } catch (e) { throw upgradeError(e); }
   step(4);
   const p = { id: vaultId, salt, ivB64: s.iv };
@@ -1045,8 +1045,13 @@ async function readShare(file, password) {
   return { ...shareCard(o.card), attachments };
 }
 
+// Every exported async function rejects only with VaultError (unexpected errors become "io" or the mapped fs code).
+const guard = (fn, map = ioError) => async (...args) => { try { return await fn(...args); } catch (e) { throw e instanceof VaultError ? e : map(e); } };
+const asIo = () => E("io");
 module.exports = {
-  open, create, save, changePassword, storeAttachment, readAttachment, gc, listBackups, restoreBackup, exportBackup,
-  relocate, inspect, writeShare, readShare, wipe, writeFileSafe, refsOf, normMime, cleanName, safeExternalUrl,
-  VaultError, MESSAGES: MSG, LIMITS, KDF: KDF3, _testHooks: hooks
+  open: guard(open, asIo), create: guard(create), save: guard(save), changePassword: guard(changePassword),
+  storeAttachment: guard(storeAttachment), readAttachment: guard(readAttachment, () => E("missing")), gc: guard(gc),
+  listBackups: guard(listBackups), restoreBackup: guard(restoreBackup), exportBackup: guard(exportBackup), relocate: guard(relocate),
+  inspect, writeShare: guard(writeShare), readShare: guard(readShare, () => E("share")), wipe, writeFileSafe: guard(writeFileSafe),
+  refsOf, normMime, cleanName, safeExternalUrl, VaultError, MESSAGES: MSG, LIMITS, KDF: KDF3, _testHooks: hooks
 };

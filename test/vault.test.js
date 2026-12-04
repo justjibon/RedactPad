@@ -406,7 +406,7 @@ test("interrupted upgrade (crash after step 3) is retried cleanly", async () => 
   fs.writeFileSync(file, H.seal1x(H.oldData(imgs), PW, 2));
   const orig = fs.readFileSync(file);
   hooks.afterUpgradeStep = n => { if (n === 3) throw new Error("killed"); };
-  try { await assert.rejects(V.open(file, PW, { upgrade: true, now: T0 }), /killed/); } finally { clearHooks(); }
+  try { await rejectsCode(V.open(file, PW, { upgrade: true, now: T0 }), "io"); } finally { clearHooks(); }
   assert.ok(fs.readFileSync(file).equals(orig), "nothing committed");
   const storeJson = JSON.parse(fs.readFileSync(path.join(dir, "Old files", "store.json"), "utf8"));
   assert.equal(storeFiles(dir, "Old files").length, 3);

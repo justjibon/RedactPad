@@ -1448,13 +1448,15 @@ function gate(message, isInfo = false) {
   // (a vault being created may already exist now) with the lock's reason and an empty, focused password field.
   async function cancelledByLock() {
     const box = $("#gatebox"), msg = lockedMessage(), file = vaultPath;
+    document.body.classList.remove("locking"); // a panic's cover: nothing to hide on the gate, and it would block the focus
     const exists = await window.atlas.vaultExists(file);
     if (!box?.isConnected) return;
     await chooseVault(exists, file);
     if (!box.isConnected) return;
-    document.body.classList.remove("locking"); // a panic's cover (nothing to hide on the gate); it would block the focus
     const e = $("#gateerror"); e.className = "info"; e.textContent = msg;
-    $("#pw")?.focus();
+    // a panic's cover can keep the field hidden for a frame or two: retry while nothing else has the focus
+    const focusPw = (n = 0) => { const f = $("#pw"); if (!box.isConnected || !f || document.activeElement !== document.body) return; f.focus(); if (document.activeElement !== f && n < 10) requestAnimationFrame(() => focusPw(n + 1)); };
+    focusPw();
   }
   function unlocked(r, fresh, upgradeInfo) {
     data = normalize(fresh || r.data); epoch++; saveFailed = null; saveClosed = false;

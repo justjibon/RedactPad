@@ -64,7 +64,7 @@ const h = (fn, fallback) => async (e, ...args) => {
 function createWindow() {
   allowClose = false;
   win = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 900, minHeight: 650,
+    width: 1440, height: 920, minWidth: 900, minHeight: 650, useContentSize: true, // the minimum applies to the page, not the frame
     backgroundColor: "#f7f7fa",
     show: false,
     title: "RedactPad",

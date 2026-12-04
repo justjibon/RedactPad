@@ -308,7 +308,7 @@ body.locking::after{content:"";position:fixed;inset:0;z-index:40000;background:v
 .sc span:last-child{display:flex;gap:4px}
 
 /* menu */
-.board-menu{position:fixed;z-index:10000;min-width:190px;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);display:grid;gap:2px;animation:pop .16s var(--ease);transform-origin:top left}
+.board-menu{position:fixed;z-index:10000;min-width:190px;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);display:grid;gap:2px;animation:pop .16s var(--ease);transform-origin:top left;max-height:calc(100vh - 16px);overflow-y:auto;overscroll-behavior:contain}
 .board-menu button{border:0;background:transparent;text-align:left;padding:9px 11px;border-radius:8px;color:var(--text);font-size:14px;display:flex;gap:10px;align-items:center}
 .board-menu button .i{width:16px;height:16px;color:var(--muted)}
 .board-menu button:hover{background:var(--surface-2)}
@@ -317,7 +317,9 @@ body.locking::after{content:"";position:fixed;inset:0;z-index:40000;background:v
 .board-menu .menu-head{font-size:11px;letter-spacing:1.2px;color:var(--faint);font-weight:700;padding:6px 11px 3px}
 
 /* toasts */
-.toasts{position:fixed;top:18px;left:50%;transform:translateX(-50%);display:grid;gap:8px;z-index:30000;justify-items:center;pointer-events:none}
+/* bottom center of the main area (right of the 260 px sidebar): clear of the search box and the banners at the top */
+.toasts{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 40px);display:grid;gap:8px;z-index:30000;justify-items:center;pointer-events:none}
+body:has(.shell) .toasts{left:calc(50% + 130px);max-width:calc(100vw - 300px)}
 .toast{background:#1c1e2d;color:#fff;padding:11px 16px;border-radius:12px;box-shadow:var(--shadow-md);display:flex;align-items:center;gap:10px;font-size:14px;animation:pop .3s var(--ease)}
 .toast.out{animation:popOut .2s ease forwards}
 .toast .i{width:17px;height:17px;color:#7be0a5}

@@ -1100,10 +1100,10 @@ function wireFind(wrap, { ta, pb, mirror, files, view }) {
         if (!html()) st.caret = body[2 * cur + 1];
         else {
           st.caret = view.raw(body[2 * cur + 1] - 1) + 1;
-          const raw = findRanges(ta.value, q), i = raw.findIndex(r => r[1] >= st.caret);
+          const raw = findRanges(view.body, q), i = raw.findIndex(r => r[1] >= st.caret);
           st.index = Math.min(CAP - 1, i < 0 ? raw.length - 1 : i);
         }
-      } else if (cur >= nb && html()) st.index = Math.min(CAP, findRanges(ta.value, q).length) + (cur - nb);
+      } else if (cur >= nb && html()) st.index = Math.min(CAP, findRanges(view.body, q).length) + (cur - nb);
       else if (cur < 0 && html()) st.anchor = view.anchor();
       else if (cur < 0 && view) { // Show source: the first visible line of the read-only textarea
         const tr = ta.getBoundingClientRect(), cp = document.caretPositionFromPoint?.(tr.left + 10, Math.max(pb.getBoundingClientRect().top, tr.top) + 20);

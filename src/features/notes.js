@@ -17,7 +17,7 @@ Object.assign(ICONS, {
 });
 
 /* ---------- tokenizer ---------- */
-const NOTE_ESCAPABLE = "*_\\`|~#";
+const NOTE_ESCAPABLE = "*_`|~#";
 const NOTE_RED = "￼"; // stands for a whole ||redaction|| while a line is scanned (acts like a letter)
 const noteWS = c => c !== undefined && /\s/.test(c);
 const noteOpenOK = p => p === undefined || /\s/.test(p) || "([{'".includes(p); // char before an opening marker
@@ -37,7 +37,7 @@ function noteInline(V, red, a, b, level) {
     if (isRed(i)) { flush(i); out.push([1, red[i] - 1]); t = ++i; continue; }
     if (level === 0) { i++; continue; }
     const prev = at(i - 1);
-    if (level === 2 && c === "\\" && i + 1 < b && !isRed(i + 1) && NOTE_ESCAPABLE.includes(V[i + 1])) { flush(i); out.push([0, i + 1, i + 2]); i += 2; t = i; continue; }
+    if (level === 2 && c === "\\" && i + 1 < b && !isRed(i + 1) && noteEscapes(V, i, a, b)) { flush(i); out.push([0, i + 1, i + 2]); i += 2; t = i; continue; }
     // bare URL: detected first, nothing is parsed inside it
     if ((c === "h" || c === "H" || c === "m" || c === "M") && noteUrlOK(prev)) {
       const head = V.slice(i, i + 8).toLowerCase(), pre = head.startsWith("https://") ? 8 : head.startsWith("http://") || head.startsWith("mailto:") ? 7 : 0;
@@ -66,10 +66,7 @@ function noteInline(V, red, a, b, level) {
           if (memoJ !== j) { memoJ = j; memoHref = safeUrl(V.slice(j + 2, k)); }
           if (memoHref) {
             flush(i); out.push([4, memoHref]);
-            let s = i + 1;
-            for (let m = i + 1; m < j; m++) if (V[m] === "\\" && m + 1 < j && NOTE_ESCAPABLE.includes(V[m + 1])) { if (m > s) out.push([0, s, m]); out.push([0, m + 1, m + 2]); m++; s = m + 1; }
-            if (j > s) out.push([0, s, j]);
-            out.push([5]); i = t = k + 1; continue;
+            out.push([0, i + 1, j], [5]); i = t = k + 1; continue;
           }
         }
       }
@@ -103,6 +100,15 @@ function noteInline(V, red, a, b, level) {
   }
   flush(b);
   return out;
+}
+// A backslash hides itself only where the character after it would otherwise act as a marker (\*not em\*, \# at line start);
+// everywhere else it is shown as typed, so Windows paths (\\server\share) and passwords with backslashes keep their meaning.
+function noteEscapes(V, i, a, b) {
+  const c = V[i + 1]; if (!NOTE_ESCAPABLE.includes(c)) return false;
+  const p = i > a ? V[i - 1] : undefined, n = i + 2 < b ? V[i + 2] : undefined;
+  if (c === "#") return i === a;
+  if (c === "|" || c === "~") return p === c || n === c;
+  return (noteOpenOK(p) && n !== undefined && !noteWS(n)) || (p !== undefined && !noteWS(p) && noteCloseOK(n)); // * _ `
 }
 // Lookup tables for [label](url), so a line full of "[" stays linear: next "](", next "[", next ")", next whitespace, next redaction.
 function noteLinkTables(V, red, a, b) {
@@ -192,7 +198,7 @@ function noteRender(text, o = {}) {
       } else if (tk[0] === 2) body += tk[1] === "code" ? `<code class="note-code">` : `<${tk[1]}>`;
       else if (tk[0] === 3) body += `</${tk[1]}>`;
       else if (tk[0] === 4) { href = tk[1]; label = ""; body += view ? `<button type="button" class="note-link" data-href="${esc(href)}">` : `<span class="note-link">`; }
-      else { body += view ? "</button>" : "</span>"; if (ex && label !== href && "mailto:" + label !== href) body += ` <span class="note-url">(${esc(href)})</span>`; href = ""; }
+      else { body += view ? "</button>" : "</span>"; if (ex && safeUrl(label) !== href && safeUrl("mailto:" + label) !== href) body += ` <span class="note-url">(${esc(href)})</span>`; href = ""; }
     }
     if (view) { let t = ""; for (const c of chunks) t += c.d < 0 ? s.substr(c.r, c.n) : reds[c.d].substr(c.x, c.n); blocks.push({ text: t, chunks, line }); }
     // block markup
@@ -229,6 +235,7 @@ const NOTE_REVEAL_MS = 30000;
 function wireNoteView(ctx) {
   const el = ctx.q("#noteview"), bw = ctx.q(".bodywrap"); if (!el || !bw) return null;
   bw.classList.add("hidden"); el.classList.remove("hidden");
+  const ta = ctx.q("#body"); if (ta) { ta.textContent = ""; ta.value = ""; } // the raw note (with its hidden text) stays out of the DOM until Show source
   el.tabIndex = -1; el.setAttribute("role", "region"); el.setAttribute("aria-label", "Notes");
   const v = { ctx, el, ta: ctx.q("#body"), blocks: [], reds: [], starts: new Int32Array(0), text: "", els: [], btns: [], open: new Map(), seg: new Map(), hits: new Set(), byFind: new Set(), skip: -1, source: false, target: null };
   noteViews.set(ctx, v);
@@ -344,6 +351,7 @@ function noteTarget(v) {
   return {
     get text() { return v.text; },
     get source() { return v.source; },
+    get body() { return editing?.body ?? ""; }, // the raw note
     range(s, e, liveRange) {
       if (!v.els.length) return null;
       const b1 = blockOf(s), b2 = blockOf(Math.max(s, e - 1));
@@ -394,7 +402,7 @@ function showSource(ctx) {
   tools.innerHTML = `<div class="note-srcbar">${ico("note")}<span>Showing the note’s source (read-only).</span><button type="button" class="note-srcback">Show formatted</button></div>`;
   tools.querySelector(".note-srcback").onclick = () => {
     if (ctx.isClosed()) return;
-    v.source = false; tools.textContent = ""; bw.classList.add("hidden"); v.el.classList.remove("hidden");
+    v.source = false; tools.textContent = ""; bw.classList.add("hidden"); v.el.classList.remove("hidden"); v.ta.value = "";
     v.target?.onswitch?.(); v.el.focus({ preventScroll: true });
   };
   v.target?.onswitch?.();

@@ -631,10 +631,25 @@ function cardMenu(el, x, y) {
     "-", { label: "Delete", icon: "trash", danger: true, run: () => deleteCard(bd, c.id) }
   ], x, y, el);
 }
-async function deleteCard(bd, cardId) {
-  if (!await askToConfirm({ title: "Delete card?", message: "Delete this card and its attachments? This cannot be undone.", confirmLabel: "Delete card" })) return false;
-  bd.cards = bd.cards.filter(c => c.id !== cardId);
-  renderNav(); renderCards(false); await persist("Card deleted"); return true;
+// F1: deleting never asks; the card moves to Trash (with its drafts) and a toast offers Undo (Ctrl+Z). With {content} (an editor
+// with unsaved changes) what is on screen is trashed and the last saved content becomes its newest history version. Returns true.
+function deleteCard(bd, cardId, { content } = {}) {
+  const index = data && bd ? bd.cards.findIndex(c => c.id === cardId) : -1; if (index < 0) return false;
+  const saved = bd.cards[index];
+  let card = saved;
+  if (content) {
+    card = { ...clone(content), id: saved.id, created: saved.created, updated: Date.now(), history: clone(saved.history || []) };
+    const had = JSON.stringify(card.history); recordVersion(saved, card);
+    if (JSON.stringify(card.history) === had && !trashSame(saved, card)) card.history = [trashVersion(saved), ...card.history].slice(0, 10); // until history.js does it
+  }
+  const next = trashNeighbor(cardId);
+  bd.cards.splice(index, 1);
+  const drafts = trashTakeDrafts((d, key) => key === cardId || d.cardId === cardId);
+  const item = { id: uid(), kind: "card", deletedAt: Date.now(), card, boardId: bd.id, boardName: bd.name, index, drafts };
+  data.trash.unshift(item);
+  renderNav(); renderCards(false); trashFocusAfterDelete(next);
+  trashAdded(item, "Card moved to Trash");
+  return true;
 }
 function wireDrag(el) {
   el.ondragstart = e => { dragId = el.dataset.card; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId); setTimeout(() => el.classList.add("dragging"), 0); };
@@ -689,12 +704,21 @@ function showBoardManager(bd) {
   wrap.querySelector("#bdel").onclick = () => { closeLayer(wrap); removeBoard(bd); };
   name.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 }
-async function removeBoard(bd) {
-  if (!await askToConfirm({ title: "Delete board?", message: `Delete "${bd.name}" and its ${bd.cards.length} card${bd.cards.length === 1 ? "" : "s"}? This cannot be undone.`, confirmLabel: "Delete board" })) return;
-  data.boards = data.boards.filter(x => x.id !== bd.id);
-  if (!data.boards.length) data.boards.push(newBoard("My board"));
-  if (boardId === bd.id) boardId = data.boards[0].id;
-  search = ""; $("#search").value = ""; renderNav(); renderCards(true); await persist("Board deleted");
+// F1: the board and its cards (with their drafts) move to Trash; Undo (Ctrl+Z) brings them back. Returns true.
+function removeBoard(bd) {
+  const index = data && bd ? data.boards.findIndex(x => x.id === bd.id) : -1; if (index < 0) return false;
+  data.boards.splice(index, 1);
+  const ids = new Set(bd.cards.map(c => c.id));
+  const drafts = trashTakeDrafts((d, key) => ids.has(key) || ids.has(d.cardId));
+  const item = { id: uid(), kind: "board", deletedAt: Date.now(), board: bd, index, drafts };
+  data.trash.unshift(item);
+  let placeholder = "";
+  if (!data.boards.length) { const b = newBoard("My board"); data.boards.push(b); placeholder = b.id; }
+  if (boardId === bd.id) { boardId = data.boards[Math.min(index, data.boards.length - 1)].id; if (view.type === "board") { search = ""; const s = $("#search"); if (s) s.value = ""; } }
+  renderNav(); renderCards(true);
+  document.querySelector(`.sidebar [data-board="${CSS.escape(boardId)}"]`)?.focus({ preventScroll: true });
+  trashAdded(item, "Board moved to Trash", placeholder);
+  return true;
 }
 
 /* ---------- card editor ----------

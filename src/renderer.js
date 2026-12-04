@@ -640,7 +640,7 @@ function deleteCard(bd, cardId, { content } = {}) {
   if (content) {
     card = { ...clone(content), id: saved.id, created: saved.created, updated: Date.now(), history: clone(saved.history || []) };
     const had = JSON.stringify(card.history); recordVersion(saved, card);
-    if (JSON.stringify(card.history) === had && !trashSame(saved, card)) card.history = [trashVersion(saved), ...card.history].slice(0, 10); // until history.js does it
+    if (JSON.stringify(card.history) === had && !trashSame(saved, card) && JSON.stringify(trashVersion(saved)).length <= 262144) card.history = [trashVersion(saved), ...card.history].slice(0, 10); // until history.js does it
   }
   const next = trashNeighbor(cardId);
   bd.cards.splice(index, 1);

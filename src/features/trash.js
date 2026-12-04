@@ -195,7 +195,7 @@ async function showRestoreBackups() {
     const d = toDate(dayOf(b)), k = dayKey(d);
     return k === dayKey() ? "Today" : k === dayKey(new Date(Date.now() - 864e5)) ? "Yesterday" : d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
   };
-  const rows = list.map((b, i) => `<label class="list-row trash-bk"><input type="radio" name="trashBk" value="${i}" ${i ? "" : "checked"}><span class="list-main"><b>${esc(label(b))}${b.kind === "before-restore" ? ` <span class="badge">Before a restore</span>` : ""}</b><small>${esc(trashDay(dayOf(b)))}${b.savedAt ? " · saved " + esc(hhmm(b.savedAt)) : ""}${b.size ? " · " + esc(bytes(b.size)) : ""}</small></span></label>`).join("");
+  const rows = list.map((b, i) => `<label class="list-row trash-bk"><input type="radio" name="trashBk" value="${i}" ${i ? "" : "checked"}><span class="list-main"><b>${esc(label(b))}${b.kind === "before-restore" ? ` <span class="badge">Before a restore</span>` : ""}</b><small>${esc(trashBkLine(b, /^(Today|Yesterday)$/.test(label(b)) ? trashDay(dayOf(b)) : ""))}</small></span></label>`).join("");
   const wrap = modal(`<h2 id="trashBkT">Restore a daily backup</h2>${list.length
     ? `<p>Restoring replaces all your current notes with the backup. Your current notes are saved as a backup first.</p><div class="trash-bks" role="radiogroup" aria-labelledby="trashBkT">${rows}</div><div class="dialog-error" id="trashBkErr" role="alert"></div><div class="dialog-actions"><button type="button" class="secondary" id="trashBkCancel">Cancel</button><button type="button" class="primary" id="trashBkGo">${ico("history")} Restore this backup</button></div>`
     : `<p>There are no daily backups yet. RedactPad keeps one for each day you use it, starting with your next save.</p><div class="dialog-actions"><button type="button" class="primary" id="trashBkCancel">OK</button></div>`}`, { dialogCls: "trash-bk-dialog", wide: true });
@@ -211,6 +211,8 @@ async function showRestoreBackups() {
     trashRunRestore(wrap, b, day, e, null, err);
   };
 }
+// "Dec 3 · saved 17:42 · 47 KB" (the date only when the row title is Today / Yesterday)
+const trashBkLine = (b, day) => { const s = [day, b.savedAt ? "saved " + hhmm(b.savedAt) : "", b.size ? bytes(b.size) : ""].filter(Boolean).join(" · "); return s.charAt(0).toUpperCase() + s.slice(1); };
 // restoreBackup(name, pw?) with progress; asks for the old password when the backup was made before a password change.
 async function trashRunRestore(wrap, b, day, e, pw, err) {
   const btn = wrap.querySelector("#trashBkGo"), cancel = wrap.querySelector("#trashBkCancel"), idle = btn.innerHTML;

@@ -823,7 +823,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
       <div class="paneltools">
         <button class="icon-btn ${isNew ? "hidden" : ""}" id="history" title="Version history" aria-label="Version history" ${found?.history.length ? "" : "disabled"}>${ico("history")}</button>
         <button class="icon-btn ${editing.pinned ? "on" : ""}" id="pin" title="Pin to top" aria-label="Pin card" aria-pressed="${editing.pinned}">${ico("pin")}</button>
-        <button class="icon-btn" id="copy" title="Copy text (clipboard clears after ${S().clipClear}s)" aria-label="Copy card text">${ico("copy")}</button>
+        <button class="icon-btn" id="copy" title="${S().clipClear ? `Copy text (clipboard clears after ${S().clipClear}s)` : "Copy text"}" aria-label="Copy card text">${ico("copy")}</button>
         <button class="icon-btn ${isNew ? "hidden" : ""}" id="more" title="More actions" aria-label="More actions" aria-haspopup="menu">${ico("dots")}</button>
         <button class="icon-btn" id="close" aria-label="Close">${ico("x")}</button></div></header>
     <div class="panelbody" id="pbody">
@@ -1386,7 +1386,7 @@ function showAbout() {
 }
 function showShortcuts() {
   const panic = S().panicKey ? keyLabel(S().panicKey).replace(/\+/g, " ") : "";
-  const rows = [["New card", `${MOD} N`], ["Jump to a card, board or tag", `${MOD} K`], ["Search all boards / find in an open card", `${MOD} F`], ["Next / previous match", "Enter|Shift Enter"],
+  const rows = [["New card", `${MOD} N`], ["Jump to a card, board or tag", `${MOD} K`], ["Search all boards / find in an open card", `${MOD} F`], ["Next / previous match", "Enter|Shift Enter|F3|Shift F3"],
     ["Save card (in editor)", `${MOD} S`], ["Redact selected text (in editor)", `${MOD} Shift R`], ["Undo the last delete", `${MOD} Z`], ["Focus the newest notification", "F6"],
     ["Lock vault", `${MOD} L`], ["Panic: lock and minimize", panic || "-"], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`],
     ["Close dialog / panel", "Esc"], ["This list", "?"]];

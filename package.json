@@ -29,7 +29,7 @@
       ],
       "artifactName": "RedactPad-Portable-${version}.${ext}"
     },
-    "artifactName": "RedactPad-v1-Portable-${version}.${ext}"
+    "artifactName": "RedactPad-Portable-${version}.${ext}"
   },
   "productName": "RedactPad",
   "author": {

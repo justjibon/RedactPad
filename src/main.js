@@ -426,7 +426,7 @@ async function revealFolder(sub, emptyText) {
   return err ? bad("Could not open the folder.") : { ok: true };
 }
 ipcMain.handle("backup:show", h(() => revealFolder(["backups"], "There are no backups yet. The first one is made after your next save.")));
-ipcMain.handle("store:show", h(() => revealFolder([], "This vault's folder doesn't exist yet. It is created when you add the first attachment.")));
+ipcMain.handle("store:show", h(() => revealFolder([], "This vault's folder doesn't exist yet. It is created when you add the first attachment or when the first daily backup is made.")));
 
 ipcMain.handle("vault:lock", h(async () => {
   clipboardWipe();

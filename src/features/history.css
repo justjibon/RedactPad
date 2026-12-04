@@ -1,1 +1,56 @@
 /* RedactPad 2.0 — history styles */
+
+/* version history: 760 px, list 260 px | preview; fixed header and footer, both panes scroll */
+.dialog.hist-dialog{width:min(760px,100%);height:min(580px,calc(100vh - 40px));padding:0;display:flex;flex-direction:column;overflow:hidden}
+.hist-head{padding:22px 26px 12px;border-bottom:1px solid var(--border);flex:none}
+.hist-head h2{margin:0 0 2px;font-size:21px}
+.hist-head p{margin:0;color:var(--muted);font-size:13.5px}
+.hist-main{flex:1;min-height:0;display:flex}
+.hist-list{flex:0 0 260px;overflow:auto;padding:10px;border-right:1px solid var(--border);background:var(--bg);display:flex;flex-direction:column;gap:3px}
+.hist-item{display:grid;gap:2px;padding:9px 11px;border-radius:9px;cursor:pointer;min-width:0;border:1px solid transparent}
+.hist-item b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-item small{color:var(--muted);font-size:12px;line-height:1.4}
+.hist-item .hist-sum{color:var(--faint)}
+.hist-item:hover{background:var(--surface-2)}
+.hist-item[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent)}
+.hist-item[aria-selected="true"] b{color:var(--accent-text)}
+.hist-item[aria-selected="true"] .hist-sum{color:var(--muted)}
+.hist-item:focus-visible{outline-offset:-2px}
+.hist-pane{flex:1;min-width:0;display:flex;flex-direction:column}
+.hist-pane-head{flex:none;display:flex;flex-direction:column;gap:10px;padding:14px 22px 12px;border-bottom:1px solid var(--border)}
+.hist-when{display:flex;align-items:baseline;gap:10px;min-width:0}
+.hist-when b{font-size:14.5px}
+.hist-when small{color:var(--muted);font-size:12.5px}
+.hist-actions{display:flex;gap:8px;flex-wrap:wrap}
+.hist-actions button{padding:8px 13px;font-size:14px}
+.hist-actions .i{width:16px;height:16px}
+.hist-preview{flex:1;min-height:0;overflow:auto;padding:16px 22px 20px}
+.hist-preview:focus-visible{outline-offset:-3px}
+.hist-title{margin:0 0 8px;font-size:19px;line-height:1.3;overflow-wrap:anywhere}
+.hist-meta{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.hist-fields:empty{display:none}
+.hist-fields{margin:0 0 14px}
+.hist-fallback{margin:0;display:grid;gap:0}
+.hist-fallback div{display:grid;grid-template-columns:minmax(90px,32%) 1fr;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px}
+.hist-fallback dt{color:var(--muted);font-weight:600}
+.hist-fallback dd{margin:0;overflow-wrap:anywhere}
+.hist-note{font-size:15px;line-height:1.6;overflow-wrap:anywhere}
+.hist-note p{margin:0;white-space:pre-wrap}
+.hist-atts{display:flex;gap:8px;align-items:flex-start;margin:14px 0 0;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
+.hist-atts .i{width:16px;height:16px;margin-top:2px}
+.hist-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 22px;border-top:1px solid var(--border)}
+
+/* card panel: draft banner (#notice) and footer chip (#draftchip) */
+#notice .hist-notice{border:0;border-radius:12px;padding:10px 14px;margin:0 0 14px;gap:10px}
+#notice .hist-notice .banner-btn{padding:5px 10px}
+#draftchip{display:inline-flex;align-items:center;gap:6px;margin-left:10px;padding:3px 10px;border-radius:999px;background:var(--warn-soft);color:var(--warn);font-size:12px;font-weight:600;white-space:nowrap}
+#draftchip:empty{display:none}
+#draftchip.hist-chip-err{background:var(--danger-soft);color:var(--danger)}
+
+/* unsaved changes (after unlock) */
+.hist-drafts{max-height:min(340px,calc(100vh - 290px));overflow:auto;margin-top:4px}
+.hist-draft b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-draft small{font-size:12.5px}
+.hist-draft button{padding:8px 13px;font-size:14px;flex:none}
+.hist-draft-ico{flex:none;width:32px;height:32px;border-radius:9px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-text)}
+.hist-draft-ico .i{width:16px;height:16px}

@@ -1,1 +1,19 @@
 /* RedactPad 2.0 — export styles */
+.dialog.exp-dialog{width:min(500px,100%)}
+.exp-warn{display:flex;gap:10px;align-items:flex-start;margin:4px 0 14px;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:14px;font-weight:600;line-height:1.45}
+.exp-warn .i{flex:none;margin-top:1px}
+.exp-opts{display:grid;gap:4px}
+.exp-opts:empty{display:none}
+.exp-opt{display:flex;gap:12px;align-items:flex-start;padding:9px 10px;border-radius:10px;cursor:pointer}
+.exp-opt:hover{background:var(--surface-2)}
+.exp-opt input{flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:var(--accent);cursor:pointer}
+.exp-opt span{display:grid;gap:2px;min-width:0}
+.exp-opt b{font-size:14.5px;font-weight:600}
+.exp-opt small{color:var(--muted);font-size:12.5px;line-height:1.45}
+.exp-share>p{margin-bottom:10px;font-size:14px}
+.exp-includes{display:flex;gap:9px;align-items:flex-start;margin:0 0 8px;padding:9px 12px;border-radius:10px;background:var(--surface-2);font-size:13.5px;line-height:1.45}
+.exp-includes .i{flex:none;width:16px;height:16px;margin-top:2px;color:var(--accent)}
+.exp-pw{display:flex;gap:4px;align-items:center}
+.dialog .exp-pw input{flex:1;min-width:0;font-family:Consolas,"Cascadia Mono","Courier New",monospace;font-size:15px;letter-spacing:.3px}
+.exp-share .dialog-label{margin-top:12px}
+.exp-share .dialog-actions{margin-top:14px}

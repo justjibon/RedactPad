@@ -58,7 +58,7 @@ function trashFocusAfterDelete(next) {
 function trashAdded(item, text, placeholder = "") {
   if (trashSession.e !== epoch) trashSession = { e: epoch, list: [] };
   const entry = { id: item.id, placeholder };
-  entry.t = toast(text, "ok", { action: { label: "Undo (Ctrl+Z)", run: () => trashUndo(entry) } });
+  entry.t = toast(text, "ok", { action: { label: `Undo (${MOD}+Z)`, run: () => trashUndo(entry) } });
   trashSession.list.push(entry);
   save();
 }
@@ -135,14 +135,15 @@ function undoLastDelete() {
 function renderTrashView(content) {
   if (!content || !data) return;
   const again = !!content.querySelector(".trash-view"); // re-render after Restore / Delete forever: no entrance animation
+  const f = document.activeElement, keep = again && content.contains(f) ? { id: f.closest("[data-trash]")?.dataset.trash, cls: [...f.classList].find(c => /^trash-[a-z]+$/.test(c)), el: f.id } : null;
   const items = data.trash.filter(trashKnown).sort((a, b) => b.deletedAt - a.deletedAt);
   const row = t => {
     const title = trashTitle(t), b = t.board;
     const icon = t.kind === "board" ? (b.emoji ? `<span class="trash-emoji" aria-hidden="true">${esc(b.emoji)}</span>` : ico("folder")) : ico(templateIcon(t.card.template) || "note");
-    const from = t.kind === "board" ? `Board · ${trashPlural(b.cards.length, "card")}` : `from <span class="pv">${esc(t.boardName || "a deleted board")}</span>`;
+    const from = t.kind === "board" ? `<span>Board</span> · <span>${trashPlural(b.cards.length, "card")}</span>` : `<span>from <span class="pv">${esc(t.boardName || "a deleted board")}</span></span>`;
     return `<div class="list-row trash-item" role="group" aria-label="${esc(title)}" data-trash="${esc(t.id)}">
       <span class="trash-icon">${icon}</span>
-      <span class="list-main"><b class="trash-title pv">${esc(title)}</b><small>Deleted ${esc(trashAgo(t.deletedAt))} · ${from} · ${esc(trashLeft(t.deletedAt))}</small></span>
+      <span class="list-main"><b class="trash-title pv">${esc(title)}</b><small class="trash-line"><span>Deleted ${esc(trashAgo(t.deletedAt))}</span> · ${from} · <span>${esc(trashLeft(t.deletedAt))}</span></small></span>
       <span class="trash-actions"><button type="button" class="secondary trash-restore">${ico("undo")} Restore</button><button type="button" class="danger trash-forever">${ico("trash")} Delete forever</button></span></div>`;
   };
   content.innerHTML = `<div class="${again ? "" : "view "}trash-view">
@@ -150,6 +151,7 @@ function renderTrashView(content) {
       <div class="head-actions"><button type="button" class="secondary" id="trashEmpty" ${items.length ? "" : "disabled"}>${ico("trash")} Empty trash</button></div></div>
     ${items.length ? `<div class="trash-list">${items.map(row).join("")}</div>`
       : `<div class="empty trash-none"><span class="trash-none-icon">${ico("trash")}</span><h2>Trash is empty</h2><p>Deleted cards and boards stay here for 30 days.</p></div>`}</div>`;
+  if (keep) (keep.id && keep.cls ? content.querySelector(`[data-trash="${CSS.escape(keep.id)}"] .${keep.cls}`) : keep.el ? content.querySelector("#" + CSS.escape(keep.el)) : null)?.focus({ preventScroll: true }); // the hourly refresh keeps your place
   const focusAfter = nextId => {
     const el = nextId && content.querySelector(`[data-trash="${CSS.escape(nextId)}"] .trash-restore`);
     (el || content.querySelector("#trashHead"))?.focus({ preventScroll: !el });

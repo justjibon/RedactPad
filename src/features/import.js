@@ -128,7 +128,7 @@ function impBoardPicker(toCurrent) {
 function impApply(cards, targetId, text) {
   const e = epoch, prev = boardId;
   let bd = targetId ? data.boards.find(b => b.id === targetId) : null;
-  const created = !bd; if (created) { bd = newBoard(impNewBoardName()); data.boards.push(bd); }
+  const created = !bd; if (created) { bd = newBoard(impNewBoardName(), { color: BOARD_COLORS[data.boards.length % BOARD_COLORS.length] }); data.boards.push(bd); }
   bd.cards.unshift(...cards);
   setView({ type: "board", id: bd.id });
   save();
@@ -277,6 +277,7 @@ async function renderPortable(el, onPick) {
   if (!el.isConnected || !Array.isArray(list)) return;
   list = list.filter(v => v && typeof v.path === "string" && (v.kind === "vault" || v.kind === "old")).slice(0, 8);
   if (!list.length) { el.innerHTML = ""; return; }
+  el.classList.add("imp-usb-host");
   const nameOf = v => String(v.name || v.path.split(/[\\/]/).pop() || "Vault").replace(/\.enc$/i, "");
   el.innerHTML = `<section class="imp-usb" aria-labelledby="impUsbT"><h3 id="impUsbT">${ico("usb")} Vaults on this drive</h3><ul class="imp-usb-list">${list.map((v, i) => {
     const name = nameOf(v), meta = [v.mtime ? "edited " + impDay(v.mtime) : "", v.size ? bytes(v.size) : ""].filter(Boolean).join(" · "), old = v.kind === "old";

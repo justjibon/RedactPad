@@ -29,15 +29,16 @@
 .imp-pw input{padding-right:46px!important}
 .imp-pw .icon-btn{position:absolute;right:5px;top:50%;transform:translateY(-50%)}
 
-/* USB mode: "Vaults on this drive" on the unlock screen */
-.imp-usb{margin-top:6px;border:1px solid var(--border);border-radius:14px;padding:12px 12px 8px;background:var(--surface-2)}
-.imp-usb h3{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:.3px;color:var(--muted)}
+/* USB mode: "Vaults on this drive" on the unlock screen (.imp-usb-host is set on the gate's #portable slot) */
+.imp-usb-host{min-width:0}
+.imp-usb{margin-top:4px;border:1px solid var(--border);border-radius:14px;padding:10px 12px 6px;background:var(--surface-2);min-width:0}
+.imp-usb h3{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:13px;font-weight:700;letter-spacing:.3px;color:var(--muted)}
 .imp-usb h3 .i{width:16px;height:16px}
-.imp-usb-list{list-style:none;margin:0;padding:0;max-height:168px;overflow:auto}
-.imp-usb-row{display:flex;align-items:center;gap:10px;padding:6px 2px;min-width:0}
+.imp-usb-list{list-style:none;margin:0;padding:0;max-height:128px;overflow:auto}
+.imp-usb-row{display:flex;align-items:center;gap:10px;padding:5px 2px;min-width:0}
 .imp-usb-row+.imp-usb-row{border-top:1px solid var(--border)}
-.imp-usb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
-.imp-usb-name b{font-weight:600}
-.imp-usb-name small{color:var(--muted);font-size:13px}
-.imp-usb-go.primary,.imp-usb-go.secondary{flex:none;padding:7px 12px;font-size:13.5px;border-radius:9px}
+.imp-usb-name{flex:1;min-width:0;display:flex;align-items:baseline;font-size:14px}
+.imp-usb-name b{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.imp-usb-name small{flex:none;white-space:pre;color:var(--muted);font-size:13px}
+.imp-usb-go.primary,.imp-usb-go.secondary{flex:none;padding:6px 12px;font-size:13.5px;border-radius:9px}
 .imp-usb-go.secondary{background:var(--surface);border:1px solid var(--border)}

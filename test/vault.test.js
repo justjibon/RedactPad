@@ -241,10 +241,27 @@ test("conflict detection and force", async () => {
   await V.save(a.state, { ...v.data, who: "a" }, { now: T0 + 3, force: true });
   assert.equal((await V.open(v.file, PW)).data.who, "a");
   await V.save(a.state, { ...v.data, who: "a2" }, { now: T0 + 4 }); // our own writes never conflict
-  // file gone: missing-drive unless forced
+  // file gone, folder still there: "missing-file" (not missing-drive) unless forced; a forced save writes it again
   fs.renameSync(v.file, v.file + ".moved");
-  await rejectsCode(V.save(a.state, v.data, { now: T0 + 5 }), "missing-drive");
-  fs.renameSync(v.file + ".moved", v.file);
+  await rejectsCode(V.save(a.state, v.data, { now: T0 + 5 }), "missing-file");
+  await assert.rejects(V.save(a.state, v.data, { now: T0 + 5 }), e => e.message === "The vault file was deleted or moved.");
+  assert.ok(!fs.existsSync(v.file), "nothing written without force");
+  await V.save(a.state, { ...v.data, who: "again" }, { now: T0 + 6, force: true });
+  assert.equal((await V.open(v.file, PW)).data.who, "again");
+  await V.save(a.state, { ...v.data, who: "again2" }, { now: T0 + 7 }); // and later saves work without force
+  assert.equal((await V.open(v.file, PW)).data.who, "again2");
+  fs.rmSync(v.file + ".moved");
+});
+
+test("save: the vault's folder gone is still missing-drive, forced or not", async () => {
+  const root = newDir(), dir = path.join(root, "usb");
+  fs.mkdirSync(dir);
+  const v = await makeVault(dir, "A.enc", 0);
+  const a = await V.open(v.file, PW, { now: T0 });
+  fs.renameSync(dir, dir + "-gone");
+  await rejectsCode(V.save(a.state, v.data, { now: T0 + 1 }), "missing-drive");
+  await rejectsCode(V.save(a.state, v.data, { now: T0 + 2, force: true }), "missing-drive");
+  assert.equal(V.MESSAGES["missing-file"], "The vault file was deleted or moved.");
 });
 
 /* ---------- daily backups ---------- */

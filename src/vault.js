@@ -60,6 +60,7 @@ const MSG = {
   "disk-full": "The disk is full.",
   "locked-file": "The vault file is in use by another program.",
   "missing-drive": "The vault's drive or folder isn't available.",
+  "missing-file": "The vault file was deleted or moved.",
   "read-only": "The vault folder is read-only.",
   "too-big": "This vault is too large to save (over 64 MB).",
   "too-large": "This file is larger than 25 MB.",
@@ -407,7 +408,8 @@ async function inBackupsFolder(file) {
 async function conflictCheck(st, force) {
   let head;
   try { head = await readHead(st.file); } catch (e) {
-    if (e.code === "ENOENT" && force && (await exists(st.dir))) return;
+    // the file is gone but its folder is there: "missing-file" (a forced save writes it again), else "missing-drive"
+    if (e.code === "ENOENT" && (await exists(st.dir))) { if (force) return; throw E("missing-file"); }
     throw ioError(e);
   }
   if (force) return;

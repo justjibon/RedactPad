@@ -146,6 +146,9 @@ function withSession(fn) {
 }
 const cancelled = s => () => s.dead; // long vault operations stop at a safe point once the session has ended
 const needSession = () => { if (!session) throw new Locked(); return session; };
+// Runs fn in the queue only if session `s0` (captured before a native dialog) is still the live session: a lock (panic,
+// sleep, idle) or another unlock while the dialog was open makes it fail with "locked", so nothing is written after a lock.
+const withSameSession = (s0, fn) => withSession(s => { if (s !== s0 || s.dead) throw new Locked(); return fn(s); });
 function wipeState(s) {
   if (s.wiped) return;
   s.wiped = true;
@@ -196,7 +199,11 @@ const opening = new Set();
 function requestLock(reason) {
   for (const o of opening) o.reason = o.reason || reason;
   if (reason === "panic") { clipboardWipe(); armPanicMinimize(); }
-  if (!session || !win || win.isDestroyed()) { if (reason === "quit") closeForReal(); return; }
+  if (!session || !win || win.isDestroyed()) {
+    if (opening.size) send("app:lock-request", reason); // the unlock in flight is cancelled: the renderer shows why
+    if (reason === "quit") closeForReal();
+    return;
+  }
   if (pendingLock) {
     if (reason === "quit") pendingLock.thenClose = true;
     if (reason === "panic" && pendingLock.reason !== "panic") { // a panic tightens a lock already in progress
@@ -488,28 +495,32 @@ ipcMain.handle("att:read", h(async id => {
   } catch (e) { return isMissing(e) ? MISSING : failure(e); }
 }));
 
+// The attachment is decrypted only after the Save dialog closes, and only if the vault wasn't locked meanwhile.
 ipcMain.handle("att:save", h(async (id, name) => {
   if (!str(id, 32) || !ID.test(id) || !str(name, 4096)) return bad();
-  let buf;
-  try { buf = await withSession(s => vault.readAttachment(s.state, id)); }
-  catch (e) { return isMissing(e) ? MISSING : failure(e); }
+  const s0 = needSession();
+  const file = await pickSavePath({ title: "Save attachment", defaultPath: safeBase(name) });
+  if (!file) return { ok: false, canceled: true };
   try {
-    const file = await pickSavePath({ title: "Save attachment", defaultPath: safeBase(name) });
-    if (!file) return { ok: false, canceled: true };
-    await vault.writeFileSafe(file, buf);
-    return { ok: true, file };
-  } finally { zero(buf); }
+    return await withSameSession(s0, async s => {
+      const buf = await vault.readAttachment(s.state, id);
+      try { await vault.writeFileSafe(file, buf); } finally { zero(buf); }
+      return { ok: true, file };
+    });
+  } catch (e) { return isMissing(e) ? MISSING : failure(e); }
 }));
 
 // Legacy: inline base64 attachment data.
 ipcMain.handle("file:save", h(async (name, data) => {
   if (!str(name, 4096) || !str(data, 36 * MB) || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return false;
-  needSession();
+  const s0 = needSession();
   const file = await pickSavePath({ title: "Save attachment", defaultPath: safeBase(name) });
   if (!file) return false;
-  const buf = Buffer.from(data, "base64");
-  try { await vault.writeFileSafe(file, buf); } finally { zero(buf); }
-  return true;
+  return withSameSession(s0, async () => {
+    const buf = Buffer.from(data, "base64");
+    try { await vault.writeFileSafe(file, buf); } finally { zero(buf); }
+    return true;
+  });
 }, false));
 
 /* ---------- Import (F15) [S14] ---------- */
@@ -576,7 +587,7 @@ async function renderPdf(html) {
 ipcMain.handle("export:card", h(async opts => {
   if (!isObj(opts) || !["md", "pdf"].includes(opts.format) || !str(opts.name, 4096) || typeof opts.content !== "string") return bad();
   if (opts.content.length > 20 * MB || Buffer.byteLength(opts.content, "utf8") > 20 * MB) return bad("This card is too big to export.");
-  needSession();
+  const s0 = needSession();
   const md = opts.format === "md";
   const file = await pickSavePath({
     title: md ? "Export as Markdown" : "Export as PDF",
@@ -584,9 +595,10 @@ ipcMain.handle("export:card", h(async opts => {
     filters: [md ? { name: "Markdown", extensions: ["md"] } : { name: "PDF", extensions: ["pdf"] }]
   });
   if (!file) return { ok: false, canceled: true };
+  if (session !== s0 || s0.closing || s0.dead) return LOCKED; // locked while the Save dialog was open
   const buf = md ? Buffer.from(opts.content, "utf8") : await renderPdf(opts.content);
-  try { await vault.writeFileSafe(file, buf); } finally { zero(buf); }
-  return { ok: true, file };
+  try { return await withSameSession(s0, async () => { await vault.writeFileSafe(file, buf); return { ok: true, file }; }); }
+  finally { zero(buf); }
 }));
 
 /* ---------- Secure share (F17) ---------- */
@@ -600,10 +612,10 @@ ipcMain.handle("share:export", h(async (card, password) => {
   const atts = card.attachments ?? [];
   if (!Array.isArray(atts) || atts.length > 50 || !atts.every(a => isObj(a) && str(a.id, 32) && ID.test(a.id))) return bad();
   if (atts.reduce((n, a) => n + (Number(a.size) || 0), 0) > 100 * MB) return bad("This card is too big to share (attachments over 100 MB). Turn off Include attachments.");
-  needSession();
+  const s0 = needSession();
   const file = await pickSavePath({ title: "Save share file", defaultPath: safeBase(stripExt(card.title, "rpshare"), "card") + ".rpshare", filters: SHARE_FILTER });
   if (!file) return { ok: false, canceled: true };
-  return withSession(async s => {
+  return withSameSession(s0, async s => {
     const files = [];
     try {
       for (const a of atts) {

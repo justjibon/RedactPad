@@ -333,8 +333,13 @@ function showSaveBanner(r) {
   if (r.code === "conflict") showBanner("save", { kind: "error", text: "This vault was changed by another copy of RedactPad. Saving is paused so nothing is overwritten.", actions: [
     { label: "Overwrite", run: () => save({ force: true }).then(x => { if (x.ok) toast("Changes saved"); }) },
     { label: "Lock and reload", run: () => lock("manual", { discard: true }) }] });
-  else if (r.code === "missing-drive") showBanner("save", { kind: "error", text: "Can't save: the vault's drive or folder isn't available.", actions: [retry,
-    { label: "Locate vault…", run: async () => { const e = epoch, l = await window.atlas.locateVault(); if (!live(e)) return; if (l?.ok) persist("Changes saved"); else if (!l?.canceled) toast(l?.error || "That isn't this vault.", "error"); } }] });
+  else if (r.code === "missing-drive" || r.code === "missing-file") {
+    const locate = { label: "Locate vault…", run: async () => { const e = epoch, l = await window.atlas.locateVault(); if (!live(e)) return; if (l?.ok) persist("Changes saved"); else if (!l?.canceled) toast(l?.error || "That isn't this vault.", "error"); } };
+    // missing-file: the folder is there, only the vault file is gone; "Save here again" writes it again at the same path
+    if (r.code === "missing-file") showBanner("save", { kind: "error", text: "Can't save: the vault file was deleted or moved.", actions: [
+      { label: "Save here again", run: () => save({ force: true }).then(x => { if (x.ok) toast("Changes saved"); }) }, locate] });
+    else showBanner("save", { kind: "error", text: "Can't save: the vault's drive or folder isn't available.", actions: [retry, locate] });
+  }
   else showBanner("save", { kind: "error", text: "Can't save: " + (r.error || "unknown error"), actions: [retry] });
 }
 async function persist(msg) {
@@ -1386,7 +1391,8 @@ const OPEN_ERRORS = {
   io: "Could not read the vault file."
 };
 // The message for a failed openVault/createVault: main's sentence for codes whose text carries details (space, io), else ours.
-const openError = r => ((r?.code === "space" || r?.code === "io" || !OPEN_ERRORS[r?.code]) && r?.error) || OPEN_ERRORS[r?.code] || "Could not open this vault.";
+// "locked": a lock request (sleep, lock screen, panic) cancelled the unlock; say why, as the gate does after a lock.
+const openError = r => r?.code === "locked" ? lockedMessage() : ((r?.code === "space" || r?.code === "io" || !OPEN_ERRORS[r?.code]) && r?.error) || OPEN_ERRORS[r?.code] || "Could not open this vault.";
 function gate(message, isInfo = false) {
   document.body.classList.remove("privacy", "away", "locking");
   document.documentElement.dataset.theme = darkMQ.matches ? "dark" : "light";
@@ -1415,16 +1421,17 @@ function gate(message, isInfo = false) {
       if (!exists && pw !== $("#pw2").value) return err("Passwords do not match.", true);
       const btn = $("#go"); btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${exists ? "Unlocking…" : "Encrypting…"}`;
       let r, fresh = null;
+      lastLockRequest = "";
       if (exists) r = await window.atlas.openVault(vaultPath, pw);
       else { fresh = normalize({ boards: starter() }); r = await window.atlas.createVault(vaultPath, pw, fresh); }
       if (!$("#pw")) return; // the gate was rebuilt meanwhile
       if (r?.ok && r.needsUpgrade) return upgradeStep(pw, r.needsUpgrade);
       $("#pw").value = ""; if ($("#pw2")) $("#pw2").value = "";
-      if (!r?.ok) { btn.disabled = false; btn.textContent = exists ? "Unlock" : "Create encrypted vault"; return err(openError(r), r?.code === "password" || !r?.code); }
+      if (!r?.ok) { btn.disabled = false; btn.textContent = exists ? "Unlock" : "Create encrypted vault"; if (r?.code === "locked") return cancelledByLock(); return err(openError(r), r?.code === "password" || !r?.code); }
       unlocked(r, fresh);
     };
     $("#go").onclick = go;
-    $("#step").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); });
+    $("#step").onkeydown = e => { if (e.key === "Enter" && e.target.tagName === "INPUT") go(); }; // replaced, not added: chooseVault can run again on this step (cancelledByLock)
   }
   // A 1.x vault: the password is verified, nothing was written yet. Upgrade only after the user agrees.
   function upgradeStep(pw, info) {
@@ -1434,11 +1441,27 @@ function gate(message, isInfo = false) {
     $("#upgrade").onclick = async () => {
       const btn = $("#upgrade"); btn.disabled = true; $("#back").disabled = true; btn.innerHTML = `<span class="spinner"></span> Upgrading…`;
       const stop = watchProgress(null, p => { if (btn.isConnected && (p.op === "upgrade" || p.op === "adopt")) btn.innerHTML = `<span class="spinner"></span> Upgrading… ${pct(p)}%`; });
+      lastLockRequest = "";
       const r = await window.atlas.openVault(vaultPath, pw, { upgrade: true }); stop();
       if (!btn.isConnected) return;
+      if (r?.code === "locked") { pw = ""; return cancelledByLock(); }
       if (!r?.ok || r.needsUpgrade) { pw = ""; btn.disabled = false; $("#back").disabled = false; btn.textContent = "Upgrade and open"; return err(openError(r)); }
       pw = ""; unlocked(r, null, info);
     };
+  }
+  // Main cancelled the unlock because a lock request arrived meanwhile: show the unlock step again for the same vault
+  // (a vault being created may already exist now) with the lock's reason and an empty, focused password field.
+  async function cancelledByLock() {
+    const box = $("#gatebox"), msg = lockedMessage(), file = vaultPath;
+    document.body.classList.remove("locking"); // a panic's cover: nothing to hide on the gate, and it would block the focus
+    const exists = await window.atlas.vaultExists(file);
+    if (!box?.isConnected) return;
+    await chooseVault(exists, file);
+    if (!box.isConnected) return;
+    const e = $("#gateerror"); e.className = "info"; e.textContent = msg;
+    // a panic's cover can keep the field hidden for a frame or two: retry while nothing else has the focus
+    const focusPw = (n = 0) => { const f = $("#pw"); if (!box.isConnected || !f || document.activeElement !== document.body) return; f.focus(); if (document.activeElement !== f && n < 10) requestAnimationFrame(() => focusPw(n + 1)); };
+    focusPw();
   }
   function unlocked(r, fresh, upgradeInfo) {
     data = normalize(fresh || r.data); epoch++; saveFailed = null; saveClosed = false;
@@ -1489,6 +1512,8 @@ const LOCK_MESSAGES = {
   sleep: "Locked because the computer went to sleep.", screen: MAC ? "Locked because the screen was locked." : "Locked because Windows was locked.",
   panic: "Locked with the panic hotkey.", quit: ""
 };
+let lastLockRequest = ""; // reason of main's latest app:lock-request (boot.js); cleared when an unlock starts
+const lockedMessage = () => LOCK_MESSAGES[lastLockRequest] || "Locked.";
 // lock(reason): idle | minimize | sleep | screen | panic | quit | manual (Ctrl+L). A dirty editor becomes a draft (never committed),
 // then a quiet save, lockVault, onLock callbacks, close layers, reset, gate. Panic hides everything synchronously first.
 let locking = false, lockReason = "";

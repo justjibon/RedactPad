@@ -446,8 +446,11 @@ test("storeAttachment / readAttachment / saveAttachment", async () => {
   assert.equal(odd.att.mime, "application/octet-stream");
   assert.match((await t.invoke("att:store", "big", "x/y", new Uint8Array(25 * 1024 * 1024 + 1))).error, /25 MB/);
   assert.deepEqual(await t.invoke("att:read", ID), { ok: false, error: "missing", code: "missing" });
+  // decrypted only after the dialog closes (E1), so a missing file is reported once a target was chosen, and nothing is written
+  const none = path.join(dir, "none.png");
+  t.E.dialog.next.push({ canceled: false, filePath: none });
   assert.deepEqual(await t.invoke("att:save", ID, "a.png"), { ok: false, error: "missing", code: "missing" });
-  assert.equal(t.E.dialog.calls.length, 0, "no dialog for a missing file");
+  assert.ok(!fs.existsSync(none), "nothing written for a missing file");
   const target = path.join(dir, "out.png");
   t.E.dialog.next.push({ canceled: false, filePath: target });
   assert.deepEqual(await t.invoke("att:save", r.att.id, "../..\\evil\u0001:name.png"), { ok: true, file: target });
@@ -857,4 +860,122 @@ test("GC is told when the session has ended", async t => {
   t.mock.timers.tick(2000);
   assert.equal(await lock, true);
   assert.equal(m.V.gcOpts.cancelled(), true);
+});
+
+/* ---------- a lock while a native Save dialog is open (real-app finding E1) ---------- */
+// The dialog stays open until the test answers it; meanwhile the renderer locks (panic, sleep, idle answer with vault:lock).
+const heldDialog = t => { let answer; t.E.dialog.next.push(new Promise(r => { answer = r; })); return v => answer(v); };
+const DIALOG_CASES = [
+  ["att:save", async t => [(await t.invoke("att:store", "s.txt", "text/plain", new Uint8Array([83, 69, 67]))).att.id, "s.txt"], "s.txt"],
+  ["export:card", async () => [{ format: "md", name: "Card", content: "NOTE PLAINTEXT" }], "card.md"],
+  ["export:card", async () => [{ format: "pdf", name: "Card", content: "<p>NOTE PLAINTEXT</p>" }], "card.pdf"],
+  ["file:save", async () => ["legacy.txt", Buffer.from("PLAIN").toString("base64")], "legacy.txt"],
+  ["share:export", async () => [{ title: "Card", body: "x" }, "long-share-password"], "card.rpshare"]
+];
+const LOCKED_ANSWER = ch => ch === "file:save" ? false : { ok: false, code: "locked", error: "Vault is locked." };
+
+test("dialogs: a lock while the Save dialog is open writes nothing afterwards (attachment, Markdown, PDF, legacy file, share)", async () => {
+  for (const [ch, argsOf, name] of DIALOG_CASES) {
+    const dir = tmp(), target = path.join(dir, name);
+    const t = await loadMain();
+    await t.unlock();
+    const args = await argsOf(t);
+    t.V.calls.length = 0;
+    const answer = heldDialog(t);
+    const p = t.invoke(ch, ...args);
+    await wait(20);
+    t.E.powerMonitor.emit("suspend"); // the renderer answers the request with vault:lock
+    assert.equal(await t.invoke("vault:lock"), true);
+    assert.equal(t.V.wiped.length, 1, ch + ": session wiped while the dialog is open");
+    answer({ canceled: false, filePath: target });
+    assert.deepEqual(await p, LOCKED_ANSWER(ch), ch + " " + name);
+    assert.ok(!fs.existsSync(target), ch + ": nothing written after the lock");
+    assert.ok(!t.V.calls.includes("start:readAttachment"), ch + ": no attachment decrypted after the lock");
+  }
+});
+
+test("dialogs: lock and unlock again while the Save dialog is open still answers 'locked'", async () => {
+  for (const [ch, argsOf, name] of DIALOG_CASES) {
+    const dir = tmp(), target = path.join(dir, name);
+    const t = await loadMain();
+    await t.unlock();
+    const args = await argsOf(t);
+    const answer = heldDialog(t);
+    const p = t.invoke(ch, ...args);
+    await wait(20);
+    await t.invoke("vault:lock");
+    assert.equal((await t.invoke("vault:open", "/vaults/home.enc", "pw-1234567")).ok, true);
+    answer({ canceled: false, filePath: target });
+    assert.deepEqual(await p, LOCKED_ANSWER(ch), ch + " " + name);
+    assert.ok(!fs.existsSync(target), ch + ": nothing written for the old session");
+  }
+});
+
+test("dialogs: lock deadline (renderer never answers) while the Save dialog is open writes nothing", async () => {
+  const dir = tmp(), target = path.join(dir, "s.txt");
+  const t = await loadMain();
+  await t.unlock();
+  const id = (await t.invoke("att:store", "s.txt", "text/plain", new Uint8Array([1, 2, 3]))).att.id;
+  const answer = heldDialog(t);
+  const p = t.invoke("att:save", id, "s.txt");
+  await wait(20);
+  t.E.powerMonitor.emit("suspend");
+  await until(() => t.V.wiped.length === 1, 3000);
+  assert.deepEqual(t.sent("app:locked"), ["sleep"]);
+  answer({ canceled: false, filePath: target });
+  assert.equal((await p).code, "locked");
+  assert.ok(!fs.existsSync(target));
+});
+
+test("att:save decrypts the attachment only after the dialog closes, and zeroes it after writing", async () => {
+  const dir = tmp(), target = path.join(dir, "a.bin");
+  const t = await loadMain();
+  await t.unlock();
+  const id = (await t.invoke("att:store", "a.bin", "", new Uint8Array([7, 7, 7]))).att.id;
+  const orig = t.V.readAttachment;
+  let returned = null;
+  t.V.readAttachment = async (...a) => (returned = await orig(...a));
+  t.V.calls.length = 0;
+  const answer = heldDialog(t);
+  const p = t.invoke("att:save", id, "a.bin");
+  await wait(20);
+  assert.ok(!t.V.calls.includes("start:readAttachment"), "not decrypted while the dialog is open");
+  answer({ canceled: false, filePath: target });
+  assert.deepEqual(await p, { ok: true, file: target });
+  assert.deepEqual([...fs.readFileSync(target)], [7, 7, 7]);
+  assert.ok(returned && returned.every(b => b === 0), "plaintext buffer zeroed");
+  // canceled: nothing decrypted at all
+  t.V.calls.length = 0;
+  assert.equal((await t.invoke("att:save", id, "a.bin")).canceled, true);
+  assert.ok(!t.V.calls.includes("start:readAttachment"));
+});
+
+/* ---------- vault file deleted while unlocked (real-app finding E2) ---------- */
+test("save: 'missing-file' (vault file gone, folder there) passes through with its sentence; force reaches the vault", async () => {
+  const t = await loadMain();
+  await t.unlock();
+  t.V.fail.save = { code: "missing-file", message: "The vault file was deleted or moved." };
+  assert.deepEqual(await t.invoke("vault:save", DATA), { ok: false, error: "The vault file was deleted or moved.", code: "missing-file" });
+  const orig = t.V.save;
+  let opts = null;
+  t.V.save = async (s, d, o) => { opts = o; return orig(s, d, o); };
+  assert.equal((await t.invoke("vault:save", DATA, { force: true })).ok, true);
+  assert.equal(opts.force, true);
+});
+
+/* ---------- a lock request during unlock (real-app finding E4) ---------- */
+test("lock: a lock request during vault:open is sent to the renderer (it shows why the unlock stopped)", async () => {
+  const t = await loadMain();
+  t.V.seed("/vaults/home.enc", "pw-1234567", DATA);
+  await t.choose("/vaults/home.enc");
+  t.V.delays.open = 200;
+  const p = t.invoke("vault:open", "/vaults/home.enc", "pw-1234567");
+  await wait(30);
+  t.E.powerMonitor.emit("suspend");
+  assert.equal((await p).code, "locked");
+  assert.deepEqual(t.sent("app:lock-request"), ["sleep"]);
+  assert.deepEqual(t.sent("app:locked"), []);
+  // no unlock in flight and no session: still nothing is sent
+  t.E.powerMonitor.emit("lock-screen");
+  assert.deepEqual(t.sent("app:lock-request"), ["sleep"]);
 });

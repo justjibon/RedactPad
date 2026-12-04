@@ -38,8 +38,9 @@ const RETRY = new Set(["EPERM", "EACCES", "EBUSY"]);
 const ORPHAN_MS = 30 * DAY, SAFETY_MS = 30 * DAY;
 
 /* Test-only fault injection (production never sets these):
-   rename(tmp, target), copy(tmp, target), write(fileHandle, buf, target), statfs(dir) -> {bavail, bsize},
-   retryBudget (ms), afterUpgradeStep(n) (throw to simulate a crash after step n). */
+   rename(tmp, target), copy(tmp, target), link(tmp, target), write(fileHandle, buf, target), statfs(dir) -> {bavail, bsize},
+   retryBudget (ms), afterUpgradeStep(n) (throw to simulate a crash after step n),
+   birthtime(stats) -> ms (emulate a file system with or without birth times). */
 const hooks = {};
 
 /* ---------- errors ---------- */
@@ -114,7 +115,10 @@ async function readCapped(file, max) {
   if (!st.isFile() || st.size > max) throw E("io");
   return fsp.readFile(file);
 }
-const ctime = st => Math.min(st.mtimeMs, st.birthtimeMs > 0 ? st.birthtimeMs : Infinity);
+// Every time we can see for a file: mtime and, where the file system keeps one, its birth time.
+const fileTimes = st => { const b = hooks.birthtime ? hooks.birthtime(st) : st.birthtimeMs; return Number.isFinite(b) && b > 0 ? [st.mtimeMs, b] : [st.mtimeMs]; };
+// Long operations stop at safe points once main ends the session (opts.cancelled() true): nothing half-written is kept.
+const checkpoint = opts => { if (opts && typeof opts.cancelled === "function" && opts.cancelled()) throw E("locked"); };
 
 /* ---------- pure helpers main needs ---------- */
 function refsOf(data) { // every attachment id referenced anywhere (cards, history, trash, drafts, unknown keys)
@@ -233,8 +237,10 @@ function cleanSys(sys, id) {
   const keys = {}, orphans = {};
   for (const [k, v] of Object.entries(isObj(sys.keys) ? sys.keys : {})) if (ID_RE.test(k) && keyB64(v)) keys[k] = v;
   for (const [k, v] of Object.entries(isObj(sys.orphans) ? sys.orphans : {})) if (ID_RE.test(k) && Number.isFinite(v)) orphans[k] = v;
+  const seen = {}; // backup file name -> when an unlock first saw it (safety copies age from this, 3.6)
+  for (const [k, v] of Object.entries(isObj(sys.seen) ? sys.seen : {})) if (validName(k) && Number.isFinite(v)) seen[k] = v;
   const stores = [...new Set((Array.isArray(sys.stores) ? sys.stores : []).filter(validName))];
-  const out = { ...sys, vaultId: id, keys, stores, orphans, created: Number.isFinite(sys.created) ? sys.created : 0, savedAt: Number.isFinite(sys.savedAt) ? sys.savedAt : 0 };
+  const out = { ...sys, vaultId: id, keys, stores, orphans, seen, created: Number.isFinite(sys.created) ? sys.created : 0, savedAt: Number.isFinite(sys.savedAt) ? sys.savedAt : 0 };
   if (!Number.isFinite(sys.upgradedAt)) delete out.upgradedAt;
   return out;
 }
@@ -289,17 +295,27 @@ async function writeFileSafe(target, buffer) {
   await fsp.unlink(tmp).catch(() => {});
   throw ioError(last);
 }
-async function writeNew(target, buf) { // create-only (wx), never overwrites; removes what it created on failure
-  let fh;
-  try { fh = await fsp.open(target, "wx"); } catch (e) { throw e.code === "EEXIST" ? e : ioError(e); }
+const eexist = () => Object.assign(new Error("file exists"), { code: "EEXIST" });
+async function writeNew(target, buf) { // create-only and atomic: never overwrites, never leaves a partial file at `target`
+  const tmp = `${target}.${randHex(4)}.tmp`;
+  let fh = null, created = false;
   try {
+    fh = await fsp.open(tmp, "wx"); created = true;
     if (hooks.write) await hooks.write(fh, buf, target); else await fh.writeFile(buf);
-    await fh.sync(); await fh.close();
+    await fh.sync(); await fh.close(); fh = null;
+    try { await (hooks.link || fsp.link)(tmp, target); } // fails with EEXIST if the target exists
+    catch (e) {
+      if (e.code === "EEXIST") throw e;
+      // no hard links on this drive (FAT/exFAT): rename, after checking that nothing is there
+      if (await exists(target)) throw eexist();
+      await (hooks.rename || fsp.rename)(tmp, target); created = false;
+    }
   } catch (e) {
-    await fh.close().catch(() => {});
-    await fsp.unlink(target).catch(() => {});
-    throw ioError(e);
+    if (fh) await fh.close().catch(() => {});
+    if (created) await fsp.unlink(tmp).catch(() => {});
+    throw e.code === "EEXIST" ? e : ioError(e);
   }
+  if (created) await fsp.unlink(tmp).catch(() => {}); // the data is at `target`; a leftover tmp is removed by GC after a day
 }
 async function freeFile(dir, stem, ext) { // first "<stem><ext>", "<stem> (2)<ext>"... that doesn't exist
   for (let i = 1; i < 10000; i++) { const n = i === 1 ? stem + ext : `${stem} (${i})${ext}`; if (!(await exists(path.join(dir, n)))) return n; }
@@ -519,12 +535,17 @@ async function finishOpen(ctx, opened, { recovered, upgraded } = {}) {
     const k = keyB64(st.sys.keys[id]), where = k ? await locate(st, id) : [];
     if (!where.length) out.missing.push(id);
     else if (where[0].store !== st.ownStore) adopt.push({ id, k, where });
+    // our copy is damaged (e.g. cut short by a crash) while another folder still has one: copy that over it
+    else if (where.length > 1 && !(await rpaFileOk(where[0].file, id, k))) adopt.push({ id, k, where: where.slice(1), replace: true });
   }
   if (adopt.length) out.adopted = await adoptFiles(st, adopt, ctx.opts.onProgress);
   out.storeName = st.ownStore;
   if (out.adopted && out.adopted.copied) { try { await writeVault(st, payload.data, { t: ctx.t }); } catch { /* the next save records it */ } }
   await cleanupAfterOpen(st, ctx.t);
   return out;
+}
+async function rpaFileOk(file, id, key) { // the file decrypts with its key
+  try { const out = rpaOpen(await readCapped(file, LIMITS.rpa), id, key); if (out) out.fill(0); return !!out; } catch { return false; }
 }
 async function adoptFiles(st, list, onProgress) { // copy (never move) into the own store, verifying each file decrypts
   let copied = 0, failed = 0, from = "", sp = null;
@@ -537,8 +558,11 @@ async function adoptFiles(st, list, onProgress) { // copy (never move) into the 
         const buf = await readCapped(w.file, LIMITS.rpa);
         if (!rpaOpen(buf, a.id, a.k)) continue;
         const dst = path.join(sp, "attachments", a.id + ".rpa");
-        try { await writeNew(dst, buf); }
-        catch (e) { if (e.code !== "EEXIST" || !rpaOpen(await readCapped(dst, LIMITS.rpa), a.id, a.k)) throw e; }
+        if (a.replace) await writeFileSafe(dst, buf);
+        else {
+          try { await writeNew(dst, buf); }
+          catch (e) { if (e.code !== "EEXIST" || !(await rpaFileOk(dst, a.id, a.k))) throw e; }
+        }
         ok = true; from = from || w.store; break;
       } catch { /* try the next copy */ }
     }
@@ -557,19 +581,23 @@ async function cleanupAfterOpen(st, t) {
   }
   const sp = await ownStoreOk(st);
   if (!sp) return;
-  const bdir = path.join(sp, "backups");
+  // Pre-2.0, 1.x and before-restore copies are kept 30 days. A clock that is (or was) wrong must not delete one early,
+  // so they age from the LATEST of: when an unlock first saw the file (sys.seen, reset when later than now), and the
+  // time the copy was made by its own account (name / upgradedAt). The next save persists sys.seen.
+  const bdir = path.join(sp, "backups"), seen = st.sys.seen || (st.sys.seen = {}), present = new Set();
   for (const d of await readdirSafe(bdir)) {
     if (!d.isFile()) continue;
     const f = path.join(bdir, d.name), s = await lstatSafe(f);
     if (!s) continue;
     if (TMP_RE.test(d.name)) { if (t - s.mtimeMs > DAY) await fsp.unlink(f).catch(() => {}); continue; }
-    if (PRE2_RE.test(d.name)) { if (Number.isFinite(st.sys.upgradedAt) && t - st.sys.upgradedAt > SAFETY_MS) await fsp.unlink(f).catch(() => {}); continue; }
-    const m = RESTORE_RE.exec(d.name);
-    if (m) {
-      const at = new Date(+m[2], +m[3] - 1, +m[4], +m[5], +m[6]).getTime();
-      if (t - at > SAFETY_MS && (await headId(f)) === st.vaultId) await fsp.unlink(f).catch(() => {});
-    }
+    const pre = PRE2_RE.test(d.name), m = !pre && RESTORE_RE.exec(d.name);
+    if (!pre && !(m && (await headId(f)) === st.vaultId)) continue;
+    present.add(d.name);
+    if (!Number.isFinite(seen[d.name]) || seen[d.name] > t) seen[d.name] = t;
+    const own = pre ? (Number.isFinite(st.sys.upgradedAt) ? st.sys.upgradedAt : Infinity) : new Date(+m[2], +m[3] - 1, +m[4], +m[5], +m[6]).getTime();
+    if (t - Math.max(seen[d.name], own) > SAFETY_MS) { try { await fsp.unlink(f); present.delete(d.name); } catch { /* try again next time */ } }
   }
+  for (const n of Object.keys(seen)) if (!present.has(n)) delete seen[n];
 }
 async function headId(f) { try { const h = headOf((await readHead(f)).text); return h && h.app === "RedactPad" && h.v === 3 ? h.id : null; } catch { return null; } }
 
@@ -656,12 +684,14 @@ async function upgrade(ctx, buf, data, from, atts, head) {
       if (!backupName || sha256(await fsp.readFile(path.join(bdir, backupName))) !== hash) throw E("io", "Could not make a verified copy of the vault before upgrading.");
     }
   } catch (e) { throw upgradeError(e); }
+  const seen = { [backupName]: t }; // the safety copies age from now (3.6)
   try {
     const bak = ctx.file + ".bak";
     if (await regularFile(bak)) {
-      const dst = path.join(bdir, await freeFile(bdir, `${ctx.base} 1.x safety copy`, ".enc"));
+      const dn = await freeFile(bdir, `${ctx.base} 1.x safety copy`, ".enc"), dst = path.join(bdir, dn);
       try { await fsp.rename(bak, dst); }
       catch { const b = await fsp.readFile(bak); await writeNew(dst, b); if (sha256(await fsp.readFile(dst)) === sha256(b)) await fsp.unlink(bak); }
+      seen[dn] = t;
     }
   } catch { /* the safety copy stays where it was */ }
   step(2);
@@ -680,7 +710,7 @@ async function upgrade(ctx, buf, data, from, atts, head) {
   step(3);
   // (4) new salt, v3 file through the write protocol (the only step that commits)
   const salt = crypto.randomBytes(16), key = await keyFor(ctx, salt, KDF3);
-  const sys = { vaultId, keys, stores: [storeName], orphans: {}, created: t, savedAt: t, upgradedAt: t };
+  const sys = { vaultId, keys, stores: [storeName], orphans: {}, seen, created: t, savedAt: t, upgradedAt: t };
   const s = seal(vaultId, key, salt, JSON.stringify({ data, sys }));
   if (s.buf.length > LIMITS.vault) throw E("io", "This vault is too large to upgrade (over 64 MB without its attachments).");
   try { await writeFileSafe(ctx.file, s.buf); } catch (e) { throw upgradeError(e); }
@@ -726,11 +756,14 @@ async function dailyBackup(st, buf, t) {
     if (!m) continue;
     const p = path.join(bdir, d.name);
     if ((await headId(p)) !== st.vaultId) continue;
+    if (d.name === name) continue; // the file just written is always kept, whatever the clock says
     const s = await lstatSafe(p);
     mine.push({ p, date: m[2], mt: s ? s.mtimeMs : 0 });
   }
-  mine.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.mt - a.mt));
-  for (const x of mine.slice(7)) await fsp.unlink(x.p).catch(() => {});
+  // newest first by save time (mtime = the save's time), not by the date in the name: a backup made while the clock was
+  // wrong is pruned by when it was made relative to the others, never the moment it is written
+  mine.sort((a, b) => b.mt - a.mt || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  for (const x of mine.slice(6)) await fsp.unlink(x.p).catch(() => {});
   return name;
 }
 async function changePassword(state, oldPw, newPw, data, opts = {}) {
@@ -789,6 +822,7 @@ async function gc(state, opts = {}) {
   // every other file in this folder with this vault id (copies, conflicted copies, our tmp files) keeps what it references
   let siblings = 0;
   for (const d of await readdirSafe(state.dir)) {
+    checkpoint(opts);
     if (!d.isFile() || sameName(d.name, state.name)) continue;
     const f = path.join(state.dir, d.name);
     let h; try { h = headOf((await readHead(f)).text); } catch { continue; }
@@ -802,21 +836,26 @@ async function gc(state, opts = {}) {
     if (!other) return skip("sibling"); // a copy we can't read: we can't know what it needs
     for (const id of refsOf(other.data)) refs.add(id);
   }
-  // oldest kept backup of this vault: when its content was saved (payload savedAt when we can read it, else file times)
-  let oldest = Infinity;
+  // Kept backups of this vault, each with every time we can see for it (mtime, birth time, payload savedAt when we can
+  // read it). Clocks can be wrong, so an orphan is marked no earlier than the NEWEST of those times (every backup that
+  // exists when it is marked, and may still reference it, is then no later than its mark), and deleted only once the
+  // OLDEST time of every kept backup is after the mark: none of the backups that existed when it was marked is left.
+  let oldest = Infinity, newest = -Infinity;
   for (const d of await readdirSafe(path.join(sp, "backups"))) {
+    checkpoint(opts);
     if (!d.isFile() || TMP_RE.test(d.name)) continue;
     const f = path.join(sp, "backups", d.name);
     if ((await headId(f)) !== state.vaultId) continue;
     const s = await lstatSafe(f);
     if (!s) continue;
-    let at = ctime(s);
+    const times = fileTimes(s);
     try {
       const p = checkBox(JSON.parse((await readCapped(f, LIMITS.vault)).toString("utf8"))), pl = p && p.salt.equals(state.salt) ? openPayload(state.key, p) : null;
-      if (pl && Number.isFinite(pl.sys.savedAt)) at = Math.min(at, pl.sys.savedAt);
-    } catch { /* keep the file time */ }
-    oldest = Math.min(oldest, at);
+      if (pl && Number.isFinite(pl.sys.savedAt)) times.push(pl.sys.savedAt);
+    } catch { /* keep the file times */ }
+    oldest = Math.min(oldest, ...times); newest = Math.max(newest, ...times);
   }
+  checkpoint(opts); // last safe point: from here on GC finishes (unlinks + one vault write)
   const files = new Set(), orphans = state.sys.orphans, deleted = [];
   let changed = false;
   for (const d of await readdirSafe(adir)) {
@@ -826,9 +865,11 @@ async function gc(state, opts = {}) {
     if (TMP_RE.test(d.name)) { const f = path.join(adir, d.name), s = await lstatSafe(f); if (s && t - s.mtimeMs > DAY) await fsp.unlink(f).catch(() => {}); }
   }
   for (const id of Object.keys(orphans)) if (refs.has(id) || !files.has(id)) { delete orphans[id]; changed = true; }
+  const mark = Math.max(t, newest);
   for (const id of files) {
     if (refs.has(id)) continue;
-    if (!Number.isFinite(orphans[id]) || orphans[id] > t) { orphans[id] = t; changed = true; continue; }
+    // new orphan, or a mark later than now (the clock went back, or a backup is dated in the future): (re)mark it
+    if (!Number.isFinite(orphans[id]) || orphans[id] > t) { if (orphans[id] !== mark) { orphans[id] = mark; changed = true; } continue; }
     if (t - orphans[id] > ORPHAN_MS && orphans[id] < oldest) {
       try { await fsp.unlink(path.join(adir, id + ".rpa")); } catch { continue; }
       delete orphans[id]; delete state.sys.keys[id]; deleted.push(id); changed = true;
@@ -907,10 +948,10 @@ async function exportBackup(state, destDir, opts = {}) {
   if (!folder) throw E("io");
   try {
     const refs = [...refsOf(state.lastData)], found = [];
-    for (const id of refs) { const w = await locate(state, id); if (w.length) found.push({ id, file: w[0].file }); }
+    for (const id of refs) { const w = await locate(state, id); if (w.length) found.push({ id, where: w }); }
     const keys = {};
     for (const id of refs) if (state.sys.keys[id]) keys[id] = state.sys.keys[id];
-    const sys = { ...state.sys, keys, stores: [state.ownStore], orphans: {}, savedAt: t };
+    const sys = { ...state.sys, keys, stores: [state.ownStore], orphans: {}, seen: {}, savedAt: t };
     const s = seal(state.vaultId, state.key, state.salt, JSON.stringify({ data: state.lastData, sys }));
     await writeFileSafe(path.join(folder, state.name), s.buf);
     if (refs.length) {
@@ -918,7 +959,16 @@ async function exportBackup(state, destDir, opts = {}) {
       await createStore(sp, state.vaultId, state.name);
       progress(opts.onProgress, "export", 0, found.length);
       for (const [i, x] of found.entries()) {
-        await writeNew(path.join(sp, "attachments", x.id + ".rpa"), await readCapped(x.file, LIMITS.rpa));
+        checkpoint(opts); // a lock stops the export here; the half-made folder is removed below
+        const key = keyB64(state.sys.keys[x.id]);
+        for (const w of x.where) { // the first copy that decrypts (never a damaged one)
+          let buf; try { buf = await readCapped(w.file, LIMITS.rpa); } catch { continue; }
+          const plain = rpaOpen(buf, x.id, key);
+          if (!plain) continue;
+          plain.fill(0);
+          await writeNew(path.join(sp, "attachments", x.id + ".rpa"), buf);
+          break;
+        }
         progress(opts.onProgress, "export", i + 1, found.length);
       }
     }

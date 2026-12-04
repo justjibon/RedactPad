@@ -123,9 +123,11 @@ const allowed = p => str(p, 4096, 1) && !p.includes("\0") && handedOut.has(path.
 
 /* ---------- Session + FIFO queue [D9] ----------
    Every session operation (save, store, read, GC, export, restore, change password, share, lock) runs through one
-   promise chain. A running operation keeps using its session's state until it is done; if the session was wiped
-   meanwhile (deadline), the state is zeroed as soon as that operation finishes. */
-let session = null; // { file, state, storeName, busy, dead, wiped, timers }
+   promise chain. An operation is bound to the session when main RECEIVES it (spec 4: saves received before the wipe
+   complete), even if it waits in the queue behind a slow one; a request that arrives after vault:lock or after the
+   wipe fails with "locked". If the deadline ends the session while bound operations remain, the state is zeroed as
+   soon as the last of them finishes; long ones (export, GC) stop at their next safe point (opts.cancelled). */
+let session = null; // { file, state, storeName, busy, closing, dead, wiped, timers }
 let queue = Promise.resolve();
 const endWaiters = new Set();
 function enqueue(fn) {
@@ -134,14 +136,15 @@ function enqueue(fn) {
   return run;
 }
 function withSession(fn) {
+  const s = session;
+  if (!s || s.closing) return Promise.reject(new Locked());
+  s.busy++;
   return enqueue(async () => {
-    const s = session;
-    if (!s) throw new Locked();
-    s.busy++;
-    try { return await fn(s); }
+    try { if (s.wiped) throw new Locked(); return await fn(s); }
     finally { if (--s.busy === 0 && s.dead) wipeState(s); }
   });
 }
+const cancelled = s => () => s.dead; // long vault operations stop at a safe point once the session has ended
 const needSession = () => { if (!session) throw new Locked(); return session; };
 function wipeState(s) {
   if (s.wiped) return;
@@ -151,9 +154,9 @@ function wipeState(s) {
 }
 function startSession(file, state, storeName) {
   endSession();
-  const s = session = { file, state, storeName: typeof storeName === "string" ? storeName : "", busy: 0, dead: false, wiped: false, timers: [] };
+  const s = session = { file, state, storeName: typeof storeName === "string" ? storeName : "", busy: 0, closing: false, dead: false, wiped: false, timers: [] };
   // GC 30 s after unlock and every 24 h while unlocked, through the queue.
-  const gc = () => { if (session === s) withSession(x => vault.gc(x.state, {})).catch(() => {}); };
+  const gc = () => { if (session === s) withSession(x => vault.gc(x.state, { cancelled: cancelled(x) })).catch(() => {}); };
   const t1 = setTimeout(gc, 30e3), t2 = setInterval(gc, 24 * 3600e3);
   t1.unref?.(); t2.unref?.();
   s.timers.push(t1, t2);
@@ -186,8 +189,12 @@ function wipeWhenDone(s, ms) {
 let lockOnSleep = true;
 let pendingLock = null; // { reason, acked, thenClose, timer }
 let panicMinTimer = null;
+// In-flight vault:open / vault:create requests. A lock request while one runs (sleep, lock screen, panic, quit) cancels
+// the unlock: when it finishes, its new state is wiped and it answers "locked".
+const opening = new Set();
 
 function requestLock(reason) {
+  for (const o of opening) o.reason = o.reason || reason;
   if (reason === "panic") { clipboardWipe(); armPanicMinimize(); }
   if (!session || !win || win.isDestroyed()) { if (reason === "quit") closeForReal(); return; }
   if (pendingLock) {
@@ -301,12 +308,28 @@ ipcMain.handle("vault:choose-new", h(async () => {
 ipcMain.handle("vault:exists", h(async file => allowed(file) && fs.existsSync(file), false));
 ipcMain.handle("vault:portable", h(listPortable, []));
 
+// Runs an open/create through the queue; a lock request that arrives meanwhile wins (the new state is wiped).
+async function unlockOp(fn) {
+  const op = { reason: "" };
+  opening.add(op);
+  try {
+    return await enqueue(async () => {
+      endSession();
+      return fn(r => {
+        if (!op.reason) return false;
+        try { if (r?.state) vault.wipe(r.state); } catch { /* ignore */ }
+        return true;
+      });
+    });
+  } finally { opening.delete(op); }
+}
+
 ipcMain.handle("vault:create", h(async (file, password, data) => {
   if (!allowed(file)) return CHOOSE_AGAIN;
   if (!str(password, 4096, 1) || !isVaultData(data)) return bad();
-  return enqueue(async () => {
-    endSession();
+  return unlockOp(async interrupted => {
     const r = await vault.create(file, password, data, {});
+    if (interrupted(r)) return LOCKED;
     startSession(file, r.state, r.storeName);
     return { ok: true, storeName: session.storeName };
   });
@@ -316,9 +339,9 @@ ipcMain.handle("vault:open", h(async (file, password, opts) => {
   if (!allowed(file)) return CHOOSE_AGAIN;
   if (!str(password, 4096, 1) || (opts != null && !isObj(opts))) return bad();
   const upgrade = opts?.upgrade === true;
-  return enqueue(async () => {
-    endSession();
+  return unlockOp(async interrupted => {
     const r = await vault.open(file, password, { upgrade, onProgress: progress(upgrade ? "upgrade" : "adopt") });
+    if (interrupted(r)) return LOCKED;
     if (r.needsUpgrade) {
       const n = r.needsUpgrade;
       return { ok: true, needsUpgrade: { from: n.from, attachments: Number(n.attachments) || 0, bytes: Number(n.bytes) || 0 } };
@@ -364,7 +387,7 @@ ipcMain.handle("vault:export-backup", h(async () => {
   const r = await dialog.showOpenDialog(win, { title: "Choose a folder for the encrypted backup", buttonLabel: "Export here", properties: ["openDirectory", "createDirectory"] });
   if (r.canceled || !r.filePaths?.[0]) return { ok: false, canceled: true };
   const dest = r.filePaths[0];
-  return withSession(async s => ({ ok: true, folder: await vault.exportBackup(s.state, dest, { onProgress: progress("export") }) }));
+  return withSession(async s => ({ ok: true, folder: await vault.exportBackup(s.state, dest, { onProgress: progress("export"), cancelled: cancelled(s) }) }));
 }));
 
 ipcMain.handle("backup:list", h(async () => {
@@ -382,7 +405,7 @@ ipcMain.handle("backup:restore", h(async (name, password) => {
   if (!backupName(name) || (password != null && !str(password, 4096, 1))) return bad();
   return withSession(async s => {
     const r = await vault.restoreBackup(s.state, name, password || undefined, { onProgress: progress("restore") });
-    if (r?.needsPassword) return { ok: false, needsPassword: true, error: "This backup was made before you changed your password. Enter the password it was made with." };
+    if (r?.needsPassword) return { ok: true, needsPassword: true }; // spec 2: the renderer asks for the backup's password
     return { ok: true, data: r.data, ...(Array.isArray(r.missing) ? { missing: r.missing } : {}) };
   });
 }));
@@ -402,6 +425,7 @@ ipcMain.handle("vault:lock", h(async () => {
   clipboardWipe();
   const s = session;
   if (!s) { lockFinished(); return true; }
+  s.closing = true; // requests received from now on fail with "locked"; those received before still complete
   if (pendingLock) { pendingLock.acked = true; await wipeWhenDone(s, 0); } // the request's deadline still bounds the wipe
   else await wipeWhenDone(s, DEADLINE.quit);
   return true;
@@ -419,25 +443,29 @@ const EXT_MIME = {
 };
 const mimeOf = p => vault.normMime(EXT_MIME[path.extname(p).toLowerCase()] || "application/octet-stream");
 
+// Files already stored are always returned (the renderer must reference them), even if a later file fails.
 ipcMain.handle("att:pick", h(async () => {
-  needSession();
-  const r = await dialog.showOpenDialog(win, { title: "Attach files to note", properties: ["openFile", "multiSelections"] });
-  if (r.canceled || !r.filePaths?.length) return { ok: true, files: [], skipped: [] };
   const files = [], skipped = [];
-  for (const p of r.filePaths) {
-    const name = vault.cleanName(path.basename(p));
-    let buf;
-    try {
-      const st = await fs.promises.stat(p);
-      if (!st.isFile()) { skipped.push({ name, reason: "unreadable" }); continue; }
-      if (st.size > MAX_ATTACH) { skipped.push({ name, reason: "too-large" }); continue; }
-      buf = await fs.promises.readFile(p);
-    } catch { skipped.push({ name, reason: "unreadable" }); continue; }
-    if (buf.length > MAX_ATTACH) { zero(buf); skipped.push({ name, reason: "too-large" }); continue; }
-    try { files.push(await withSession(s => vault.storeAttachment(s.state, name, mimeOf(p), buf))); }
-    finally { zero(buf); }
-  }
-  return { ok: true, files, skipped };
+  try {
+    needSession();
+    const r = await dialog.showOpenDialog(win, { title: "Attach files to note", properties: ["openFile", "multiSelections"] });
+    if (r.canceled || !r.filePaths?.length) return { ok: true, files, skipped };
+    for (const p of r.filePaths) {
+      const name = vault.cleanName(path.basename(p));
+      let buf;
+      try {
+        const st = await fs.promises.stat(p);
+        if (!st.isFile()) { skipped.push({ name, reason: "unreadable" }); continue; }
+        if (st.size > MAX_ATTACH) { skipped.push({ name, reason: "too-large" }); continue; }
+        buf = await fs.promises.readFile(p);
+      } catch { skipped.push({ name, reason: "unreadable" }); continue; }
+      if (buf.length > MAX_ATTACH) { zero(buf); skipped.push({ name, reason: "too-large" }); continue; }
+      try { files.push(await withSession(s => vault.storeAttachment(s.state, name, mimeOf(p), buf))); }
+      catch (e) { if (e instanceof Locked) throw e; skipped.push({ name, reason: "unreadable" }); }
+      finally { zero(buf); }
+    }
+    return { ok: true, files, skipped };
+  } catch (e) { return failure(e, { files, skipped }); }
 }));
 
 ipcMain.handle("att:store", h(async (name, mime, bytes) => {

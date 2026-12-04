@@ -19,7 +19,11 @@ let n = 0;
 const newDir = () => { const d = path.join(tmpRoot, String(++n)); fs.mkdirSync(d); return d; };
 test.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
 const hooks = V._testHooks;
-const clearHooks = () => { for (const k of Object.keys(hooks)) delete hooks[k]; };
+// The fake clock (T0) runs months before the real one, so real birth times would always look "newest". Tests emulate a
+// file system without birth times (like many network and FAT drives) unless they set hooks.birthtime themselves.
+const noBirth = () => 0;
+const clearHooks = () => { for (const k of Object.keys(hooks)) delete hooks[k]; hooks.birthtime = noBirth; };
+clearHooks();
 const rejectsCode = async (p, code) => { await assert.rejects(p, e => { assert.equal(e.code, code, `expected ${code}, got ${e.code}: ${e.message}`); assert.ok(e instanceof V.VaultError); return true; }); };
 const bytes = n => crypto.randomBytes(n);
 const sample = (atts = []) => ({ boards: [{ id: "b1", name: "Board", cards: [{ id: "c1", title: "Card", body: "secret body", attachments: atts }] }], settings: { theme: "system" }, trash: [], drafts: {}, extra: { keep: 1 } });
@@ -524,18 +528,27 @@ test("GC oldest-backup constraint keeps every kept backup restorable", async () 
   assert.deepEqual(g.deleted, []);
   g = await V.gc(v.state, { now: T0 + 80 * DAY });
   assert.deepEqual(g.deleted, [], "the before-restore copy's content (saved at T0+2h) predates x's orphan time");
-  // drop the before-restore copy (kept 30 days, deleted on unlock) and every backup is newer than x's orphan time
-  await V.open(v.file, PW, { now: T0 + 81 * DAY });
-  for (let d = 82; d <= 89; d++) await V.save(v.state, sample([keep]), { now: T0 + d * DAY });
-  const s2 = await V.open(v.file, PW, { now: T0 + 90 * DAY });
-  g = await V.gc(s2.state, { now: T0 + 90 * DAY });
+  // drop the before-restore copy (kept 30 days from the first unlock that sees it, deleted on unlock) and every backup
+  // is newer than x's orphan time
+  const bname = r.before, bpath = path.join(dir, "A files", "backups", bname);
+  const s1 = await V.open(v.file, PW, { now: T0 + 81 * DAY });
+  assert.equal(s1.state.sys.seen[bname], T0 + 81 * DAY);
+  await V.save(s1.state, sample([keep]), { now: T0 + 81 * DAY }); // persists sys.seen
+  assert.ok(fs.existsSync(bpath), "kept: first seen today");
+  assert.ok(fs.existsSync(bpath) && (await V.open(v.file, PW, { now: T0 + 111 * DAY - 1 })) && fs.existsSync(bpath), "30 days, not more");
+  const s15 = await V.open(v.file, PW, { now: T0 + 111 * DAY + 1 });
+  assert.ok(!fs.existsSync(bpath));
+  for (let d = 112; d <= 119; d++) await V.save(s15.state, sample([keep]), { now: T0 + d * DAY });
+  assert.equal(s15.state.sys.seen[bname], undefined);
+  const s2 = await V.open(v.file, PW, { now: T0 + 120 * DAY });
+  g = await V.gc(s2.state, { now: T0 + 120 * DAY });
   assert.deepEqual(g.deleted, [x.id]);
   // every kept backup still restores with all its attachments
   for (const b of await V.listBackups(s2.state)) {
     const other = newDir();
     fs.copyFileSync(path.join(dir, "A files", "backups", b.name), path.join(other, "A.enc"));
     fs.cpSync(path.join(dir, "A files"), path.join(other, "A files"), { recursive: true });
-    const ob = await V.open(path.join(other, "A.enc"), PW, { now: T0 + 90 * DAY });
+    const ob = await V.open(path.join(other, "A.enc"), PW, { now: T0 + 120 * DAY });
     assert.deepEqual(ob.missing, [], b.name);
   }
   assert.ok(fs.existsSync(path.join(adir, keep.id + ".rpa")));
@@ -822,4 +835,193 @@ test("share files: round trip, limits, sanitizing, wrong password", async () => 
   assert.equal({}.polluted, undefined);
   fs.writeFileSync(f, H.sealShare(hostile, "share password 1", { N: 2 ** 20, r: 8, p: 1 }));
   await rejectsCode(V.readShare(f, "share password 1"), "newer");
+});
+
+/* ---------- regressions (review of the 2.0 main process / vault) ---------- */
+const at26 = (m, d, h = 12) => new Date(2026, m - 1, d, h).getTime();
+const BAD_CLOCK = new Date(2020, 0, 1, 9).getTime(); // dead CMOS battery / VM snapshot
+async function assertBackupsRestorable(dir, state, t, base = "A") { // every kept backup opens with all its attachments
+  for (const b of await V.listBackups(state)) {
+    const other = newDir();
+    fs.copyFileSync(path.join(dir, `${base} files`, "backups", b.name), path.join(other, `${base}.enc`));
+    fs.cpSync(path.join(dir, `${base} files`), path.join(other, `${base} files`), { recursive: true });
+    const ob = await V.open(path.join(other, `${base}.enc`), PW, { now: t });
+    assert.deepEqual(ob.missing, [], b.name);
+    V.wipe(ob.state);
+  }
+}
+
+test("GC: a clock that was behind (then corrected) never deletes a file a kept backup references; today's backup is kept", async () => {
+  const dir = newDir(), file = path.join(dir, "A.enc"), bdir = path.join(dir, "A files", "backups");
+  const { state } = await V.create(file, PW, sample(), { now: at26(1, 9) });
+  const X = await V.storeAttachment(state, "x.bin", "application/octet-stream", bytes(3000));
+  for (let d = 10; d <= 16; d++) await V.save(state, sample([X]), { now: at26(1, d) }); // 7 daily backups, all reference X
+  V.wipe(state);
+  // one session with the clock in 2020: the card is deleted, GC runs
+  let o = await V.open(file, PW, { now: BAD_CLOCK });
+  const s = await V.save(o.state, sample(), { now: BAD_CLOCK + 60e3 });
+  assert.equal(s.backup, "A 2020-01-01.enc");
+  assert.ok(fs.existsSync(path.join(bdir, s.backup)), "the backup just written is never pruned");
+  assert.equal(ls(bdir).length, 7, "the oldest other backup made room");
+  assert.ok(!fs.existsSync(path.join(bdir, "A 2026-01-10.enc")));
+  await V.gc(o.state, { now: BAD_CLOCK + 120e3 });
+  assert.equal(o.state.sys.orphans[X.id], at26(1, 16), "marked no earlier than the newest kept backup");
+  V.wipe(o.state);
+  // clock corrected: GC at unlock and much later (no new backups) keeps X
+  o = await V.open(file, PW, { now: at26(1, 17) });
+  assert.deepEqual((await V.gc(o.state, { now: at26(1, 17) + 30e3 })).deleted, []);
+  assert.deepEqual((await V.gc(o.state, { now: at26(3, 30) })).deleted, []);
+  assert.ok(fs.existsSync(path.join(dir, "A files", "attachments", X.id + ".rpa")));
+  await assertBackupsRestorable(dir, o.state, at26(3, 30));
+  // a week of saves pushes every backup that references X out (the 2020 one first: pruned by save time); then X goes
+  for (let d = 1; d <= 7; d++) await V.save(o.state, sample(), { now: at26(4, d) });
+  assert.deepEqual(ls(bdir), [1, 2, 3, 4, 5, 6, 7].map(d => `A 2026-04-0${d}.enc`));
+  assert.deepEqual((await V.gc(o.state, { now: at26(4, 8) })).deleted, [X.id]);
+  await assertBackupsRestorable(dir, o.state, at26(4, 8));
+});
+
+test("GC: a clock that was ahead for one session never deletes a file the future-dated backup references", async () => {
+  const dir = newDir(), file = path.join(dir, "A.enc");
+  const { state } = await V.create(file, PW, sample(), { now: T0 });
+  const X = await V.storeAttachment(state, "x.bin", "application/octet-stream", bytes(3000));
+  await V.save(state, sample([X]), { now: T0 });
+  await V.save(state, sample([X]), { now: T0 + 70 * DAY }); // clock 70 days ahead
+  for (let d = 1; d <= 8; d++) { // corrected; X removed on day 1
+    await V.save(state, sample(d === 1 ? [X] : []), { now: T0 + d * DAY });
+    if (d === 1) await V.save(state, sample(), { now: T0 + d * DAY + 3600e3 });
+  }
+  await V.gc(state, { now: T0 + 2 * DAY });
+  assert.equal(state.sys.orphans[X.id], T0 + 70 * DAY, "marked at the future-dated backup's time");
+  for (let d = 3; d <= 45; d++) assert.deepEqual((await V.gc(state, { now: T0 + d * DAY })).deleted, [], "day " + d);
+  assert.equal(state.sys.orphans[X.id], T0 + 70 * DAY, "a mark later than now is reset to the same safe time (no rewrite)");
+  assert.ok(ls(path.join(dir, "A files", "backups")).includes("A 2026-03-21.enc"));
+  await assertBackupsRestorable(dir, state, T0 + 46 * DAY);
+});
+
+test("GC: birth times count toward the newest backup time (a copy whose mtime was set back)", async () => {
+  const dir = newDir(), v = await makeVault(dir, "A.enc", 2);
+  const [x, keep] = v.atts;
+  await V.save(v.state, sample([x, keep]), { now: T0 });
+  await V.save(v.state, sample([keep]), { now: T0 + 3600e3 });
+  hooks.birthtime = st => st.mtimeMs + 5 * DAY;
+  try { await V.gc(v.state, { now: T0 + 7200e3 }); } finally { clearHooks(); }
+  assert.equal(v.state.sys.orphans[x.id], T0 + 5 * DAY);
+});
+
+test("safety copies: a before-restore copy made with a wrong clock ages from when an unlock first saw it", async () => {
+  const dir = newDir(), file = path.join(dir, "A.enc"), bdir = path.join(dir, "A files", "backups");
+  const card = t => ({ boards: [{ id: "b", name: "B", cards: [{ id: "c", title: t, body: "", attachments: [] }] }] });
+  const { state } = await V.create(file, PW, card("v0"), { now: at26(1, 9) });
+  for (let d = 10; d <= 16; d++) await V.save(state, card("old " + d), { now: at26(1, d) });
+  V.wipe(state);
+  let o = await V.open(file, PW, { now: BAD_CLOCK });
+  await V.save(o.state, card("work done while the clock was wrong"), { now: BAD_CLOCK + 60e3 });
+  const r = await V.restoreBackup(o.state, "A 2026-01-15.enc", undefined, { now: BAD_CLOCK + 120e3 });
+  assert.equal(r.before, "A 2020-01-01 0902 before restore.enc");
+  V.wipe(o.state);
+  const T = at26(1, 17), bp = path.join(bdir, r.before);
+  o = await V.open(file, PW, { now: T }); // clock corrected
+  assert.ok(fs.existsSync(bp), "not deleted by its (wrong) name date");
+  assert.equal(o.state.sys.seen[r.before], T);
+  await V.save(o.state, card("x"), { now: T }); // persists sys.seen
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 30 * DAY - 1 });
+  assert.ok(fs.existsSync(bp), "30 days, not more");
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 30 * DAY + 1 });
+  assert.ok(!fs.existsSync(bp), "deleted 30 days after an unlock first saw it");
+  assert.equal(o.state.sys.seen[r.before], undefined);
+  await V.save(o.state, card("y"), { now: T + 31 * DAY });
+  // a copy made while the clock was ahead, first seen while it still was: the first-seen time is reset to now once the
+  // clock is right, and the copy is kept until 30 days after the later of that and its own date
+  const r2 = await V.restoreBackup(o.state, (await V.listBackups(o.state))[0].name, undefined, { now: T + 200 * DAY });
+  const bp2 = path.join(bdir, r2.before);
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 200 * DAY });
+  assert.equal(o.state.sys.seen[r2.before], T + 200 * DAY);
+  await V.save(o.state, card("z"), { now: T + 200 * DAY });
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 32 * DAY }); // corrected
+  assert.equal(o.state.sys.seen[r2.before], T + 32 * DAY, "reset to now");
+  await V.save(o.state, card("w"), { now: T + 32 * DAY });
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 100 * DAY });
+  assert.ok(fs.existsSync(bp2), "kept: its own date is still to come");
+  V.wipe(o.state);
+  o = await V.open(file, PW, { now: T + 231 * DAY });
+  assert.ok(!fs.existsSync(bp2));
+  V.wipe(o.state);
+});
+
+test("adoption: a crash while copying leaves no file under the final name; the next open adopts again; export carries a good copy", async () => {
+  const dir = newDir(), A = path.join(dir, "A.enc"), B = path.join(dir, "B.enc");
+  const { state } = await V.create(A, PW, { boards: [] }, { now: T0 });
+  const raw = bytes(200000), X = await V.storeAttachment(state, "contract.pdf", "application/pdf", raw);
+  await V.save(state, { boards: [{ id: "b", name: "B", cards: [{ id: "c", title: "Contract", attachments: [X] }] }] }, { now: T0 });
+  V.wipe(state);
+  fs.copyFileSync(A, B);
+  // child process dies halfway through writing the adopted file (power loss)
+  const child = `const V = require(${JSON.stringify(path.resolve(__dirname, "../src/vault.js"))});
+    V._testHooks.write = async (fh, buf, target) => { if (target.endsWith(".rpa")) { await fh.write(buf.subarray(0, buf.length >> 1)); await fh.sync(); process.exit(9); } await fh.writeFile(buf); };
+    V.open(${JSON.stringify(B)}, ${JSON.stringify(PW)}, {}).then(() => process.exit(0));`;
+  let status = 0;
+  try { execFileSync(process.execPath, ["-e", child], { stdio: "ignore" }); } catch (e) { status = e.status; }
+  assert.equal(status, 9);
+  const own = path.join(dir, "B files", "attachments", X.id + ".rpa");
+  assert.ok(!fs.existsSync(own), "nothing under the final name");
+  let o = await V.open(B, PW, { now: T0 });
+  assert.deepEqual(o.adopted, { copied: 1, failed: 0, from: "A files" });
+  assert.ok(fs.readFileSync(own).equals(fs.readFileSync(path.join(dir, "A files", "attachments", X.id + ".rpa"))));
+  V.wipe(o.state);
+  // our copy damaged (cut short) while A's folder still has a good one: replaced on open
+  fs.truncateSync(own, 1000);
+  o = await V.open(B, PW, { now: T0 });
+  assert.deepEqual(o.adopted, { copied: 1, failed: 0, from: "A files" });
+  assert.equal(fs.statSync(own).size, raw.length + 32);
+  // export uses the first copy that decrypts
+  fs.truncateSync(own, 1000);
+  const dest = newDir(), folder = await V.exportBackup(o.state, dest, { now: T0 });
+  V.wipe(o.state);
+  const e = await V.open(path.join(folder, "B.enc"), PW, { now: T0 });
+  assert.ok((await V.readAttachment(e.state, X.id)).equals(raw));
+  // moved with its (repaired) folder: still readable
+  fs.truncateSync(own, 0); fs.rmSync(own);
+  o = await V.open(B, PW, { now: T0 });
+  const moved = newDir();
+  fs.copyFileSync(B, path.join(moved, "B.enc")); fs.cpSync(path.join(dir, "B files"), path.join(moved, "B files"), { recursive: true });
+  V.wipe(o.state);
+  const m = await V.open(path.join(moved, "B.enc"), PW, { now: T0 });
+  assert.deepEqual(m.missing, []);
+  assert.ok((await V.readAttachment(m.state, X.id)).equals(raw));
+});
+
+test("attachment files are written atomically: no hard links (FAT drives) falls back to rename; never overwrites", async () => {
+  const dir = newDir(), v = await makeVault(dir, "A.enc", 0), adir = path.join(dir, "A files", "attachments");
+  hooks.link = async () => { const e = new Error("not supported"); e.code = "EPERM"; throw e; };
+  let a;
+  try { a = await V.storeAttachment(v.state, "a.bin", "x/y", bytes(500)); } finally { clearHooks(); }
+  assert.deepEqual(ls(adir), [a.id + ".rpa"], "no tmp left");
+  assert.equal((await V.readAttachment(v.state, a.id)).length, 500);
+  // a write that fails halfway leaves nothing behind
+  hooks.write = async (fh, buf) => { await fh.write(buf.subarray(0, 10)); const e = new Error("full"); e.code = "ENOSPC"; throw e; };
+  try { await rejectsCode(V.storeAttachment(v.state, "b.bin", "x/y", bytes(500)), "disk-full"); } finally { clearHooks(); }
+  assert.deepEqual(ls(adir), [a.id + ".rpa"]);
+});
+
+test("long operations stop at a safe point when the session ends: export removes its folder, GC writes nothing", async () => {
+  const dir = newDir(), v = await makeVault(dir, "A.enc", 3);
+  await V.save(v.state, v.data, { now: T0 });
+  let n = 0;
+  const dest = newDir();
+  await rejectsCode(V.exportBackup(v.state, dest, { now: T0, cancelled: () => ++n > 1 }), "locked");
+  assert.deepEqual(ls(dest), [], "the half-made export folder is removed");
+  // GC: make y and z orphans, then cancel; nothing changes on disk or in sys
+  await V.save(v.state, sample([v.atts[0]]), { now: T0 + 1000 });
+  const before = fs.readFileSync(v.file);
+  await rejectsCode(V.gc(v.state, { now: T0 + 2000, cancelled: () => true }), "locked");
+  assert.deepEqual(v.state.sys.orphans, {});
+  assert.ok(fs.readFileSync(v.file).equals(before));
+  assert.deepEqual((await V.gc(v.state, { now: T0 + 3000, cancelled: () => false })).deleted, []);
+  assert.equal(Object.keys(v.state.sys.orphans).length, 2);
+  assert.equal(storeFiles(dir, "A files").length, 3);
 });

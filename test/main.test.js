@@ -262,7 +262,7 @@ test("lock: lockOnSleep false ignores suspend and lock-screen; nothing happens w
   await t.invoke("vault:lock");
 });
 
-test("lock: the deadline doesn't wait for the queue, but the running operation finishes with its key, then it is zeroed", async () => {
+test("lock: the deadline doesn't wait for the queue; operations received before it finish with their key, then it is zeroed", async () => {
   const t = await loadMain();
   await t.unlock();
   await t.invoke("lock:options", { lockOnSleep: true, panicKey: "CommandOrControl+Shift+F12" });
@@ -275,9 +275,11 @@ test("lock: the deadline doesn't wait for the queue, but the running operation f
   await wait(1150); // panic deadline is 1 s
   assert.deepEqual(t.sent("app:locked"), ["panic"]);
   assert.equal(t.V.wiped.length, 0, "the running save still holds its key");
+  assert.equal((await t.invoke("vault:save", DATA)).code, "locked", "a request received after the deadline fails");
   assert.equal((await running).ok, true, "the running save completed");
+  assert.equal((await queued).ok, true, "a save received before the deadline completes (spec 4)");
   assert.equal(t.V.wiped.length, 1, "zeroed right after");
-  assert.equal((await queued).code, "locked", "queued work after the wipe fails");
+  assert.deepEqual(t.V.calls.slice(-5), ["start:save", "end:save", "start:save", "end:save", "wipe"]);
   assert.equal(t.E.globalShortcut.registered.size, 0, "panic hotkey released when locked");
 });
 
@@ -605,8 +607,7 @@ test("backups: list, restore with needsPassword, wrong password", async () => {
     { name: "home 2026-12-02.enc", kind: "daily", date: "2026-12-02", savedAt: 2, size: 11 }] });
   assert.deepEqual(await t.invoke("backup:restore", "home 2026-12-02.enc"), { ok: true, data: { boards: [{ id: "new" }] } });
   assert.deepEqual(t.sent("app:progress").at(-1), { op: "restore", done: 1, total: 1 });
-  const np = await t.invoke("backup:restore", "home 2026-12-01.enc");
-  assert.equal(np.ok, false); assert.equal(np.needsPassword, true); assert.match(np.error, /before you changed your password/);
+  assert.deepEqual(await t.invoke("backup:restore", "home 2026-12-01.enc"), { ok: true, needsPassword: true }, "spec 2 shape");
   assert.equal((await t.invoke("backup:restore", "home 2026-12-01.enc", "nope")).code, "password");
   assert.deepEqual(await t.invoke("backup:restore", "home 2026-12-01.enc", "old-password"), { ok: true, data: { boards: [{ id: "old" }] } });
 });
@@ -726,4 +727,134 @@ test("GC runs through the queue 30 s after unlock and every 24 h; stops when loc
   assert.equal(await lock, true);
   t.mock.timers.tick(48 * 3600e3); await tick();
   assert.equal(gcs(), 2);
+});
+
+/* ---------- regressions (review of the 2.0 main process) ---------- */
+test("lock: requests received before the deadline complete even when queued behind a slow operation; after vault:lock they fail", async () => {
+  // a slow autosave, then the renderer's final save right after the sleep request
+  let t = await loadMain();
+  await t.unlock();
+  t.V.delays.save = 2500;
+  const autosave = t.invoke("vault:save", { boards: [{ id: "b", name: "autosave", cards: [] }] });
+  await wait(50);
+  t.E.powerMonitor.emit("suspend");
+  await wait(20);
+  t.V.delays.save = 0;
+  const final = t.invoke("vault:save", { boards: [{ id: "b", name: "FINAL EDITS", cards: [] }] });
+  assert.equal((await autosave).ok, true);
+  assert.equal((await final).ok, true, "received before the deadline");
+  assert.equal([...t.V.vaults.values()][0].data.boards[0].name, "FINAL EDITS");
+  assert.deepEqual(t.sent("app:locked"), ["sleep"]);
+  assert.equal(t.V.wiped.length, 1);
+  assert.equal((await t.invoke("vault:save", DATA)).code, "locked");
+  // a slow attachment store; the final save and vault:lock arrive while it runs; a save after vault:lock fails
+  t = await loadMain();
+  await t.unlock();
+  t.V.delays.storeAttachment = 2600;
+  const store = t.invoke("att:store", "big.bin", "application/octet-stream", new Uint8Array(10));
+  await wait(100);
+  t.E.powerMonitor.emit("suspend");
+  await wait(10);
+  const final2 = t.invoke("vault:save", { boards: [{ id: "b", name: "FINAL 2", cards: [] }] });
+  const lock = t.invoke("vault:lock");
+  const late = t.invoke("vault:save", DATA);
+  assert.equal((await late).code, "locked", "received after vault:lock");
+  assert.equal(await lock, true);
+  assert.equal((await store).ok, true);
+  assert.equal((await final2).ok, true);
+  assert.equal([...t.V.vaults.values()][0].data.boards[0].name, "FINAL 2");
+  assert.deepEqual(t.V.calls.slice(-5), ["start:storeAttachment", "end:storeAttachment", "start:save", "end:save", "wipe"]);
+  assert.deepEqual(t.sent("app:locked"), [], "vault:lock arrived in time");
+});
+
+test("lock: sleep, lock screen or panic during vault:open / vault:create cancels the unlock and wipes the new state", async () => {
+  for (const ev of ["suspend", "lock-screen"]) {
+    const t = await loadMain();
+    t.V.seed("/vaults/home.enc", "pw-1234567", DATA);
+    await t.choose("/vaults/home.enc");
+    t.V.delays.open = 300;
+    const p = t.invoke("vault:open", "/vaults/home.enc", "pw-1234567");
+    await wait(50);
+    t.E.powerMonitor.emit(ev);
+    assert.deepEqual(await p, { ok: false, code: "locked", error: "Vault is locked." }, ev);
+    assert.equal(t.V.wiped.length, 1); assert.ok(t.V.wiped[0].key.every(b => b === 0));
+    assert.equal((await t.invoke("vault:save", DATA)).code, "locked");
+    // the next unlock works normally
+    assert.equal((await t.invoke("vault:open", "/vaults/home.enc", "pw-1234567")).ok, true);
+  }
+  // create, interrupted by the panic hotkey of a session that was still open when create was requested
+  const t = await loadMain();
+  await t.unlock();
+  await t.invoke("lock:options", { lockOnSleep: true, panicKey: "CommandOrControl+Shift+F12" });
+  t.E.dialog.next.push({ canceled: false, filePath: "/vaults/new.enc" });
+  const file = await t.invoke("vault:choose-new");
+  t.V.delays.save = 200; t.V.delays.create = 200;
+  const save = t.invoke("vault:save", DATA);
+  const c = t.invoke("vault:create", file, "pw-1234567", DATA);
+  await wait(50);
+  t.E.globalShortcut.press("CommandOrControl+Shift+F12");
+  assert.equal((await save).ok, true);
+  assert.deepEqual(await c, { ok: false, code: "locked", error: "Vault is locked." });
+  assert.equal(t.V.wiped.length, 2, "old session and the new state");
+  assert.equal((await t.invoke("vault:save", DATA)).code, "locked");
+  // a wrong password still reports the password error
+  const u = await loadMain();
+  u.V.seed("/vaults/home.enc", "pw-1234567", DATA);
+  await u.choose("/vaults/home.enc");
+  u.V.delays.open = 100;
+  const bad = u.invoke("vault:open", "/vaults/home.enc", "wrong-password");
+  u.E.powerMonitor.emit("suspend");
+  assert.equal((await bad).code, "password");
+});
+
+test("pickFiles: a file that fails to store is skipped; files already stored are still returned", async () => {
+  const dir = tmp(), a = path.join(dir, "a.txt"), b = path.join(dir, "b.txt"), c = path.join(dir, "c.txt");
+  for (const f of [a, b, c]) fs.writeFileSync(f, "x");
+  const t = await loadMain();
+  await t.unlock();
+  const orig = t.V.storeAttachment;
+  let n = 0;
+  t.V.storeAttachment = async (...args) => { if (++n === 2) throw new t.V.VaultError("disk-full", "The disk is full."); return orig(...args); };
+  t.E.dialog.next.push({ canceled: false, filePaths: [a, b, c] });
+  const r = await t.invoke("att:pick");
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.files.map(f => f.name), ["a.txt", "c.txt"]);
+  assert.deepEqual(r.skipped, [{ name: "b.txt", reason: "unreadable" }]);
+  // locked midway: what was stored is returned with the locked answer
+  n = 0;
+  t.V.storeAttachment = async (...args) => { if (++n === 2) t.invoke("vault:lock"); return orig(...args); };
+  t.E.dialog.next.push({ canceled: false, filePaths: [a, b, c] });
+  const l = await t.invoke("att:pick");
+  assert.equal(l.code, "locked");
+  assert.ok(Array.isArray(l.files) && Array.isArray(l.skipped));
+  assert.equal(l.files.length, 2, "the first two were received before the lock");
+});
+
+test("lock: the deadline stops a long export at a safe point and wipes; GC gets the same cancellation", async () => {
+  const t = await loadMain();
+  await t.unlock();
+  t.V.delays.exportBackup = 8000;
+  t.E.dialog.next.push({ canceled: false, filePaths: ["/tmp"] });
+  const ex = t.invoke("vault:export-backup");
+  await wait(100);
+  t.E.powerMonitor.emit("suspend");
+  await until(() => t.V.wiped.length === 1, 3000);
+  assert.deepEqual(t.sent("app:locked"), ["sleep"]);
+  assert.deepEqual(await ex, { ok: false, error: "The vault is locked.", code: "locked" });
+  assert.ok(t.V.calls.includes("cancel:exportBackup"));
+  assert.ok(t.V.wiped[0].key.every(b => b === 0));
+});
+
+test("GC is told when the session has ended", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const m = await loadMain();
+  await m.unlock();
+  t.mock.timers.tick(30e3); await tick(); await tick();
+  assert.equal(typeof m.V.gcOpts.cancelled, "function");
+  assert.equal(m.V.gcOpts.cancelled(), false);
+  const lock = m.invoke("vault:lock");
+  await tick(); await tick();
+  t.mock.timers.tick(2000);
+  assert.equal(await lock, true);
+  assert.equal(m.V.gcOpts.cancelled(), true);
 });

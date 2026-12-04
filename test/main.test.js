@@ -708,3 +708,22 @@ test("a new unlock replaces (and wipes) an old session", async () => {
   await t.invoke("vault:lock");
   assert.equal(t.V.wiped.length, 2);
 });
+
+test("GC runs through the queue 30 s after unlock and every 24 h; stops when locked", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const m = await loadMain();
+  await m.unlock();
+  const gcs = () => m.V.calls.filter(c => c === "start:gc").length;
+  t.mock.timers.tick(29e3); await tick();
+  assert.equal(gcs(), 0);
+  t.mock.timers.tick(1e3); await tick(); await tick();
+  assert.equal(gcs(), 1);
+  t.mock.timers.tick(24 * 3600e3); await tick(); await tick();
+  assert.equal(gcs(), 2);
+  const lock = m.invoke("vault:lock");
+  await tick(); await tick();
+  t.mock.timers.tick(2000);
+  assert.equal(await lock, true);
+  t.mock.timers.tick(48 * 3600e3); await tick();
+  assert.equal(gcs(), 2);
+});

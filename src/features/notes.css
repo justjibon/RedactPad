@@ -15,7 +15,7 @@
 .note-code{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.88em;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:0 4px}
 .note-view s{text-decoration-thickness:1.5px}
 .note-q{border-left:3px solid var(--border-strong);padding-left:14px;color:var(--muted)}
-.note-hr{border:0;border-top:1px solid var(--border-strong);margin:.8em 0}
+.note-view .note-hr{border:0;border-top:1px solid var(--border-strong);margin:.8em 0;height:0}
 .note-pre{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.86em;line-height:1.6;background:var(--surface-2);padding:0 14px}
 .note-fence{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.75em;line-height:1.6;color:var(--muted);background:var(--surface-2);padding:2px 14px;min-height:.9em}
 .note-fence:has(+.note-pre){border-radius:8px 8px 0 0}

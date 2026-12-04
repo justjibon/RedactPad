@@ -408,6 +408,7 @@ async function writeVault(st, data, { force = false, t, key = st.key, salt = st.
   const s = seal(st.vaultId, key, salt, `{"data":${dj},"sys":${JSON.stringify(st.sys)}}`);
   if (s.buf.length > LIMITS.vault) throw E("too-big");
   await writeFileSafe(st.file, s.buf);
+  await fsp.utimes(st.file, new Date(t), new Date(t)).catch(() => {}); // mtime = save time (backup copies keep it)
   st.lastIv = s.iv;
   st.lastData = JSON.parse(dj);
   return s.buf;
@@ -718,6 +719,7 @@ async function dailyBackup(st, buf, t) {
   const bdir = path.join(await ensureStore(st), "backups"), name = `${st.base} ${ymd(t)}.enc`, f = path.join(bdir, name);
   if (await exists(f)) return null; // today's backup exists (ours, or a foreign file we never overwrite)
   await writeFileSafe(f, buf);
+  await fsp.utimes(f, new Date(t), new Date(t)).catch(() => {});
   const mine = [];
   for (const d of await readdirSafe(bdir)) {
     const m = d.isFile() && DAILY_RE.exec(d.name);
@@ -800,14 +802,20 @@ async function gc(state, opts = {}) {
     if (!other) return skip("sibling"); // a copy we can't read: we can't know what it needs
     for (const id of refsOf(other.data)) refs.add(id);
   }
-  // oldest kept backup of this vault
+  // oldest kept backup of this vault: when its content was saved (payload savedAt when we can read it, else file times)
   let oldest = Infinity;
   for (const d of await readdirSafe(path.join(sp, "backups"))) {
     if (!d.isFile() || TMP_RE.test(d.name)) continue;
     const f = path.join(sp, "backups", d.name);
     if ((await headId(f)) !== state.vaultId) continue;
     const s = await lstatSafe(f);
-    if (s) oldest = Math.min(oldest, ctime(s));
+    if (!s) continue;
+    let at = ctime(s);
+    try {
+      const p = checkBox(JSON.parse((await readCapped(f, LIMITS.vault)).toString("utf8"))), pl = p && p.salt.equals(state.salt) ? openPayload(state.key, p) : null;
+      if (pl && Number.isFinite(pl.sys.savedAt)) at = Math.min(at, pl.sys.savedAt);
+    } catch { /* keep the file time */ }
+    oldest = Math.min(oldest, at);
   }
   const files = new Set(), orphans = state.sys.orphans, deleted = [];
   let changed = false;
@@ -1004,6 +1012,7 @@ async function writeShare(file, card, password, opts = {}) {
   const text = JSON.stringify({ v: 1, app: "RedactPad", type: "card", kdf: { N: 65536, r: 8, p: 1 }, salt: salt.toString("base64"), iv: r.iv.toString("base64"), tag: r.tag.toString("base64"), data: r.ct.toString("base64") });
   if (text.length > LIMITS.share) throw E("share-too-big");
   await writeFileSafe(path.resolve(file), Buffer.from(text, "utf8"));
+  return path.resolve(file);
 }
 async function readShare(file, password) {
   let box;

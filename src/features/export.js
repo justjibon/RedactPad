@@ -130,7 +130,7 @@ function showShare(card) {
   const hasRedactions = redactRanges(card.body || "").length > 0;
   const wrap = modal(`<h2 id="sh-t">Share securely</h2>
     <p id="sh-d">Creates a password-protected .rpshare file. Send the file and tell the password separately (for example by phone). The recipient opens it in RedactPad 2.0 with Settings → Import → Shared card.</p>
-    <p class="exp-includes" id="shInc"></p>
+    <p class="exp-includes" id="shInc" aria-live="polite"></p>
     <div class="exp-opts">${nSecret ? expOpt("shSecrets", "Include secret fields", "Passwords, PINs, card numbers and other hidden fields.", true) : ""}${nTotp ? expOpt("shTotp", "Include 2FA secrets", "Anyone with the file and the password could create your 2FA codes.", false) : ""}${hasRedactions ? expOpt("shBlack", "Black out redacted text", "Each hidden part becomes ██████, so the recipient can't reveal it.", true) : ""}${nAtt ? expOpt("shAtts", "Include attachments", "Attached files go into the share file, encrypted.", true) : ""}</div>
     <label class="dialog-label" for="shPw">Password for the file</label>
     <div class="exp-pw"><input type="password" id="shPw" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="shHint">

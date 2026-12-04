@@ -544,13 +544,18 @@ function visibleCards(b) {
   return [...list.filter(c => c.pinned), ...list.filter(c => !c.pinned)];
 }
 function renderShell() {
-  const b = board();
   $("#app").innerHTML = `<div class="shell">
-  <aside class="sidebar">
+  <aside class="sidebar org-side">
     <div class="brand" id="brand" role="button" tabindex="0" title="About RedactPad"><img src="../assets/redactpad-icon.png" alt=""><div><b>Redact<span>Pad</span></b><small>ENCRYPTED NOTES</small></div></div>
-    <div class="label">YOUR BOARDS</div>
-    <nav id="nav" aria-label="Boards"></nav>
-    <button class="addboard" id="addboard">${ico("plus")} Add a board</button>
+    <div class="org-scroll" id="orgScroll">
+      <div class="label org-sec" id="orgBoardsLabel">YOUR BOARDS</div>
+      <nav id="nav" aria-labelledby="orgBoardsLabel"></nav>
+      <button class="addboard" id="addboard">${ico("plus")} Add a board</button>
+      <div class="label org-sec" id="orgSmartLabel">SMART LISTS</div>
+      <nav id="orgSmart" aria-labelledby="orgSmartLabel"></nav>
+      <div class="label org-sec" id="orgTagsLabel">TAGS</div>
+      <nav id="orgTags" aria-labelledby="orgTagsLabel"></nav>
+    </div>
     <div class="side-foot">
       <div class="status"><b>${ico("shield")} Encrypted vault</b>Offline · <span class="savedat" id="savedat">${lastSaved ? "Saved " + hhmm(lastSaved) : "Up to date"}</span></div>
       <div class="side-actions"><button class="side-btn" id="settingsBtn" title="Settings (${MOD}+,)">${ico("sliders")} Settings</button><button class="side-btn lock" id="logout" title="Lock vault (${MOD}+L)">${ico("lock")} Lock</button></div>
@@ -567,48 +572,56 @@ function renderShell() {
     </header>
     <div class="banners" id="banners"></div>
     <div class="scroller"><section class="content" id="content"></section></div>
-  </main></div>`;
+  </main></div><div class="org-sr" id="orgLive" aria-live="polite"></div>`;
   $("#addboard").onclick = () => showBoardForm();
   $("#settingsBtn").onclick = showSettings;
   $("#brand").onclick = showAbout;
   $("#brand").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showAbout(); } };
   $("#logout").onclick = () => lock("manual");
   $("#privacyBtn").onclick = () => setSetting("privacy", !S().privacy);
+  // clearing the search (× or Esc) goes back to the view that was showing before
   $("#clearSearch").onclick = () => { search = ""; $("#search").value = ""; $("#search").focus(); renderCards(); };
   $("#search").oninput = e => { search = e.target.value; renderCards(false); };
   renderNav(); renderCards(true);
   renderBanners(); // keep: the #banners container and this call are a foundation contract
 }
+// Sidebar: YOUR BOARDS (drag to reorder) + Add a board, SMART LISTS, TAGS — one scroll region between the brand and the footer.
 function renderNav() {
-  const b = board();
-  $("#nav").innerHTML = data.boards.map(x => `<div class="board-row"><button class="board ${x.id === b.id ? "active" : ""}" data-board="${esc(x.id)}"><i class="dot" style="background:${esc(x.color)}"></i><span class="boardname pv">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}">${ico("dots")}</button></div>`).join("");
-  document.querySelectorAll("[data-board]").forEach(el => el.onclick = () => { if (boardId === el.dataset.board && !search) return; boardId = el.dataset.board; search = ""; const s = $("#search"); if (s) s.value = ""; renderNav(); renderCards(true); });
-  document.querySelectorAll("[data-board-menu]").forEach(el => el.onclick = e => {
+  const nav = $("#nav"); if (!nav || !data) return;
+  const b = board(), onBoard = view.type === "board";
+  nav.innerHTML = data.boards.map(x => { const on = onBoard && x.id === b.id; return `<div class="board-row org-brow" data-row="${esc(x.id)}"><button class="board ${on ? "active" : ""}" data-board="${esc(x.id)}" draggable="true" ${on ? `aria-current="page"` : ""}>${x.emoji ? `<span class="org-emoji" aria-hidden="true">${esc(x.emoji)}</span>` : `<i class="dot" style="background:${esc(x.color)}"></i>`}<span class="boardname pv">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}" aria-haspopup="menu">${ico("dots")}</button></div>`; }).join("");
+  $("#orgSmart").innerHTML = orgSmartNavHTML();
+  $("#orgTags").innerHTML = orgTagNavHTML();
+  nav.querySelectorAll("[data-board]").forEach(el => el.onclick = () => { if (view.type === "board" && boardId === el.dataset.board && !search) return; setView({ type: "board", id: el.dataset.board }); });
+  nav.querySelectorAll("[data-board-menu]").forEach(el => el.onclick = e => {
     e.stopPropagation(); const bd = data.boards.find(x => x.id === el.dataset.boardMenu); const r = el.getBoundingClientRect();
-    if (bd) showMenu([{ label: "Edit board", icon: "edit", run: () => showBoardManager(bd) }, { label: "Delete board", icon: "trash", danger: true, run: () => removeBoard(bd) }], r.right + 6, r.top, el);
+    if (bd) showMenu(orgBoardMenu(bd), r.right + 6, r.top, el);
   });
+  orgWireBoardDrag(nav);
+  document.querySelectorAll("#orgSmart [data-smart]").forEach(el => el.onclick = () => { if (view.type === "smart" && view.id === el.dataset.smart && !search) return; setView({ type: "smart", id: el.dataset.smart }); });
+  document.querySelectorAll("#orgTags [data-tag]").forEach(el => el.onclick = () => setView({ type: "tag", tag: el.dataset.tag }));
+  const more = $("#orgTagMore"); if (more) more.onclick = () => { orgTagsOpen = !orgTagsOpen; renderNav(); $("#orgTagMore")?.focus(); };
+  document.querySelector("#orgScroll .active")?.scrollIntoView({ block: "nearest" });
 }
+// The main area: search results (always global), a board, a smart list (Trash is drawn by renderTrashView) or a tag view.
 function renderCards(animate = true) {
-  const b = board(), q = search.trim();
-  const crumb = $("#crumb"); if (crumb) crumb.innerHTML = `RedactPad &nbsp;/&nbsp; <b class="${q ? "" : "pv"}">${esc(q ? "Search" : b.name)}</b>`;
+  const content = $("#content"); if (!content || !data) return;
+  const q = search.trim();
+  if (q && !orgSearchFrom) orgSearchFrom = { boardId };
+  else if (!q && orgSearchFrom) { if (data.boards.some(x => x.id === orgSearchFrom.boardId)) boardId = orgSearchFrom.boardId; orgSearchFrom = null; } // back to the view from before the search
+  const b = board();
+  $("#crumb").innerHTML = `RedactPad &nbsp;/&nbsp; ${orgCrumb(q)}`;
   $("#clearSearch").classList.toggle("hidden", !q); $("#sk").classList.toggle("hidden", !!q);
   $("#privacyBtn").classList.toggle("on", !!S().privacy); $("#privacyBtn").innerHTML = ico(S().privacy ? "eyeOff" : "eye");
-  const all = data.boards.flatMap(bd => bd.cards.map(c => ({ ...c, _b: bd })));
-  const ql = q.toLowerCase();
-  const shown = q ? all.filter(c => (c.title + " " + c.body + " " + c._b.name).toLowerCase().includes(ql)) : visibleCards(b).map(c => ({ ...c, _b: b }));
-  const manual = !q && S().sort === "manual";
-  const content = $("#content");
-  const head = q
-    ? `<div class="head"><div><div class="eyebrow">SEARCH</div><h1>Results</h1></div></div><div class="resultinfo">${shown.length} card${shown.length === 1 ? "" : "s"} matching “${esc(q)}” across all boards</div>`
-    : `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1 class="pv">${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`;
-  const cardsHtml = shown.map((c, i) => `<button class="card ${c.pinned ? "pinned" : ""}" draggable="${manual}" data-card="${esc(c.id)}" data-board="${esc(c._b.id)}" style="background:${esc(c.color)};color:${textOn(c.color)};--i:${animate ? Math.min(i, 24) : 0}" title="Edited ${esc(ago(c.updated))}"><span class="card-badges"><span class="pinmark">${c.pinned ? ico("pin") : ""}</span><span>${c.attachments.length ? ico("clip") + c.attachments.length : ""}</span></span><h2 class="pv">${highlight(c.title || "Untitled card", q)}</h2>${q ? `<small class="boardtag pv">${esc(c._b.name)}</small>` : ""}</button>`).join("");
-  const empty = !shown.length ? (q
-    ? `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>No matches</h2><p>Nothing found for “${esc(q)}”. Try a different word.</p></div>`
-    : `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>This board is ready for your notes</h2><p>Create a card to save details, files, and links.</p><button class="primary" id="emptynew">${ico("plus")} Create a card</button></div>`) : "";
-  content.innerHTML = `<div class="${animate ? "view" : ""}">${head}<div class="cards ${manual ? "manual" : ""}" id="cards">${cardsHtml}</div>${empty}</div>`;
+  if (!q && view.type === "smart" && view.id === "trash") { renderTrashView(content); return; }
+  const v = orgViewModel(q, b);
+  const manual = !q && view.type === "board" && S().sort === "manual";
+  const cardsHtml = v.list.map((x, i) => orgTileHTML(x, i, { q: v.hl, label: v.label, manual, animate })).join("");
+  content.innerHTML = `<div class="${animate ? "view" : ""}">${v.head}<div class="cards ${manual ? "manual" : ""}" id="cards">${cardsHtml}</div>${v.list.length ? "" : v.empty}</div>`;
   const sort = $("#sort"); if (sort) { sort.value = S().sort; sort.onchange = () => { data.settings.sort = sort.value; persist(); renderCards(true); }; }
   const nb = $("#new"); if (nb) nb.onclick = () => openCard(null);
   const en = $("#emptynew"); if (en) en.onclick = () => openCard(null);
+  const back = $("#orgBack"); if (back) back.onclick = () => { setView({ type: "board" }); orgFocusActive(); };
   const grid = $("#cards");
   grid.querySelectorAll("[data-card]").forEach(el => {
     el.onclick = () => openFound(el, true);
@@ -618,16 +631,24 @@ function renderCards(animate = true) {
   });
 }
 function findCard(el) { const bd = data.boards.find(x => x.id === el.dataset.board); const c = bd?.cards.find(x => x.id === el.dataset.card); return { bd, c }; }
-function openFound(el, view) { const { bd, c } = findCard(el); if (!c) return; if (boardId !== bd.id) { boardId = bd.id; renderNav(); } openCard(c.id, view, false, { find: search.trim() }); }
+// Opening a card from a smart list, tag view or search keeps that view (boardId only follows the card for the panel).
+function openFound(el, viewOnly) {
+  const { bd, c } = findCard(el); if (!c) return;
+  if (boardId !== bd.id) { boardId = bd.id; if (view.type === "board" && !search.trim()) renderNav(); }
+  openCard(c.id, viewOnly, false, { find: orgParseQuery(search).raw });
+}
 function cardMenu(el, x, y) {
   const { bd, c } = findCard(el); if (!c) return;
   const others = data.boards.filter(b => b.id !== bd.id);
   showMenu([
     { label: "Open", icon: "eye", run: () => openFound(el, true) },
     { label: "Edit", icon: "edit", run: () => openFound(el, false) },
-    { label: c.pinned ? "Unpin" : "Pin to top", icon: "pin", run: () => { c.pinned = !c.pinned; persist(); renderCards(false); } },
-    { label: "Duplicate", icon: "copy", run: () => { const d = clone(c); d.id = uid(); d.title = (c.title || "Untitled card") + " (copy)"; d.pinned = false; d.created = d.updated = Date.now(); bd.cards.splice(bd.cards.indexOf(c) + 1, 0, d); persist("Card duplicated"); renderNav(); renderCards(false); } },
-    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: o.name, icon: "folder", run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
+    { label: c.pinned ? "Unpin" : "Pin to top", icon: "pin", run: () => { c.pinned = !c.pinned; persist(); renderNav(); renderCards(false); focusTile(c.id); } },
+    { label: "Duplicate", icon: "copy", run: () => { const d = orgDuplicate(c); bd.cards.splice(bd.cards.indexOf(c) + 1, 0, d); persist("Card duplicated"); renderNav(); renderCards(false); focusTile(d.id); } },
+    "-",
+    ...(typeof showExport === "function" ? [{ label: "Export as Markdown…", icon: "download", run: () => showExport(c, "md") }, { label: "Export as PDF…", icon: "file", run: () => showExport(c, "pdf") }] : []),
+    ...(typeof showShare === "function" ? [{ label: "Share securely…", icon: "send", run: () => showShare(c) }] : []),
+    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: (o.emoji ? o.emoji + " " : "") + o.name, icon: "folder", run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
     "-", { label: "Delete", icon: "trash", danger: true, run: () => deleteCard(bd, c.id) }
   ], x, y, el);
 }
@@ -668,23 +689,29 @@ function wireBoardColors(wrap, initial) {
 }
 function showBoardForm() {
   const initial = BOARD_COLORS[data.boards.length % BOARD_COLORS.length];
-  const wrap = modal(`<h2>New board</h2><p>Give this board a name and optional description.</p><input type="text" id="boardName" maxlength="48" placeholder="e.g. Projects" aria-label="Board name"><textarea id="boardDescription" maxlength="240" placeholder="What belongs on this board? (optional)" style="margin-top:10px"></textarea>${boardColorPicker(initial)}<div class="dialog-actions"><button class="secondary" id="boardCancel">Cancel</button><button class="primary" id="boardCreate">Create board</button></div>`);
-  const color = wireBoardColors(wrap, initial), input = wrap.querySelector("#boardName");
+  const wrap = modal(`<h2>New board</h2><p>Give this board a name and optional description.</p><input type="text" id="boardName" maxlength="48" placeholder="e.g. Projects" aria-label="Board name"><textarea id="boardDescription" maxlength="240" placeholder="What belongs on this board? (optional)" style="margin-top:10px" aria-label="Description"></textarea>${boardColorPicker(initial)}${orgEmojiField("")}<div class="dialog-error" id="boardErr" role="alert"></div><div class="dialog-actions"><button class="secondary" id="boardCancel">Cancel</button><button class="primary" id="boardCreate">Create board</button></div>`);
+  const color = wireBoardColors(wrap, initial), emoji = orgWireEmoji(wrap), input = wrap.querySelector("#boardName");
   wrap.querySelector("#boardCancel").onclick = () => closeLayer(wrap);
   const go = () => {
     const name = input.value.trim(); if (!name) { input.focus(); return; }
-    const created = newBoard(name, { description: wrap.querySelector("#boardDescription").value.trim(), color: color() });
-    data.boards.push(created); boardId = created.id; search = ""; $("#search").value = "";
-    closeLayer(wrap); renderNav(); renderCards(true); persist("Board created");
+    const em = emoji(); if (em == null) return;
+    const created = newBoard(name, { description: wrap.querySelector("#boardDescription").value.trim(), color: color(), emoji: em });
+    data.boards.push(created);
+    closeLayer(wrap); setView({ type: "board", id: created.id }); persist("Board created");
   };
   wrap.querySelector("#boardCreate").onclick = go;
   input.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 }
 function showBoardManager(bd) {
-  const wrap = modal(`<h2>Edit board</h2><p>Change its name, description or color, or delete this board.</p><label class="dialog-label" for="bn">Board name</label><input type="text" id="bn" maxlength="48" value="${esc(bd.name)}"><label class="dialog-label" for="bd">Description</label><textarea id="bd" maxlength="240" placeholder="What belongs on this board?">${esc(bd.description || "")}</textarea>${boardColorPicker(bd.color)}<div class="dialog-actions"><button class="danger" id="bdel">${ico("trash")} Delete</button><span class="grow"></span><button class="secondary" id="bcancel">Cancel</button><button class="primary" id="bsave">Save</button></div>`);
-  const color = wireBoardColors(wrap, bd.color), name = wrap.querySelector("#bn"); name.select();
+  const wrap = modal(`<h2>Edit board</h2><p>Change its name, description, color or emoji, or delete this board.</p><label class="dialog-label" for="bn">Board name</label><input type="text" id="bn" maxlength="48" value="${esc(bd.name)}"><label class="dialog-label" for="bd">Description</label><textarea id="bd" maxlength="240" placeholder="What belongs on this board?">${esc(bd.description || "")}</textarea>${boardColorPicker(bd.color)}${orgEmojiField(bd.emoji)}<div class="dialog-error" id="boardErr" role="alert"></div><div class="dialog-actions"><button class="danger" id="bdel">${ico("trash")} Delete</button><span class="grow"></span><button class="secondary" id="bcancel">Cancel</button><button class="primary" id="bsave">Save</button></div>`);
+  const color = wireBoardColors(wrap, bd.color), emoji = orgWireEmoji(wrap), name = wrap.querySelector("#bn"); name.select();
   wrap.querySelector("#bcancel").onclick = () => closeLayer(wrap);
-  const go = () => { const v = name.value.trim(); if (!v) { name.focus(); return; } bd.name = v; bd.description = wrap.querySelector("#bd").value.trim(); bd.color = color(); closeLayer(wrap); renderNav(); renderCards(false); persist("Board updated"); };
+  const go = () => {
+    const v = name.value.trim(); if (!v) { name.focus(); return; }
+    const em = emoji(); if (em == null) return;
+    bd.name = v; bd.description = wrap.querySelector("#bd").value.trim(); bd.color = color(); bd.emoji = em;
+    closeLayer(wrap); renderNav(); renderCards(false); persist("Board updated");
+  };
   wrap.querySelector("#bsave").onclick = go;
   wrap.querySelector("#bdel").onclick = () => { closeLayer(wrap); removeBoard(bd); };
   name.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
@@ -715,6 +742,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   if (cardId && !found) return;
   const isNew = !cardId;
   editing = found ? clone(found) : blank();
+  if (isNew && view.type === "tag") editing.tags = normTags([view.tag]); // O1: a new card in a tag view starts with that tag
   const draftKey = opts.draft?.key || (cardId || "new:" + editing.id);
   const snapshot = () => JSON.stringify([editing.title, editing.body, editing.color, editing.pinned, editing.template, editing.fields.map(f => [f.key, f.label, f.value, f.type]), editing.tags, editing.due, editing.attachments.map(a => a.id || a.name + attSize(a))]);
   const original = snapshot();
@@ -801,7 +829,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     const cb = board(), idx = cb.cards.findIndex(c => c.id === editing.id);
     if (idx < 0) cb.cards.unshift(editing); else { recordVersion(cb.cards[idx], editing); cb.cards[idx] = editing; }
     clearDraft(draftKey);
-    return persist(silent ? "" : isNew ? "Card created" : "Card saved");
+    return persist(silent || (isNew && ctx.quietCreate) ? "" : isNew ? "Card created" : "Card saved"); // O1: smart lists toast "Card created in <board>" themselves
   };
   activeEditor = {
     ctx, isDirty, draft: () => writeDraft(ctx),

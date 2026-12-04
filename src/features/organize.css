@@ -1,1 +1,114 @@
-/* RedactPad 2.0 — organize styles */
+/* RedactPad 2.0 — organize styles (Track O1): sidebar sections, tiles (tags, template icon, due badge), smart/tag views,
+   the card panel's #info row (due date + tags), tag suggestions, Ctrl+K quick switcher, board emoji. */
+.org-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+
+/* sidebar: fixed brand, one scroll region (boards, smart lists, tags), fixed footer */
+.org-side .brand{flex:none}
+.org-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -14px;padding:0 14px 6px;scrollbar-width:thin}
+.org-side nav{overflow:visible;flex:none;min-height:auto;padding-bottom:0}
+.org-sec{position:sticky;top:0;z-index:2;background:var(--surface);margin:0;padding:8px 10px;transition:background .3s}
+.org-sec:first-child{padding-top:0}
+#addboard+.org-sec,#orgSmart+.org-sec{margin-top:12px}
+.org-side .board{padding:9px 10px}
+.org-side .board-edit{height:32px}
+.org-side .side-foot{flex:none}
+.board .org-emoji{width:18px;flex:none;text-align:center;font-size:15px;line-height:1;overflow:visible}
+.org-brow{position:relative}
+.org-brow.org-dragging{opacity:.4}
+.org-drop-before::after,.org-drop-after::after{content:"";position:absolute;left:6px;right:6px;height:3px;border-radius:2px;background:var(--accent);pointer-events:none}
+.org-drop-before::after{top:-3px}
+.org-drop-after::after{bottom:-3px}
+.org-item{width:100%;height:32px;border:0;background:transparent;display:flex;align-items:center;gap:10px;padding:0 10px;margin:1px 0;border-radius:9px;color:var(--muted);font-size:14px;text-align:left;position:relative;transition:background .15s,color .15s}
+.org-item .i{width:16px;height:16px}
+.org-item .org-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org-item small{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.org-item small.org-over{color:var(--danger);font-weight:700}
+.org-item:hover{background:var(--surface-2);color:var(--text)}
+.org-item.active{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+.org-item.active::before{content:"";position:absolute;left:-14px;top:7px;bottom:7px;width:4px;border-radius:0 4px 4px 0;background:var(--accent)}
+.org-more{border:0;background:none;color:var(--accent-text);font-size:13px;font-weight:600;padding:6px 10px;margin-top:2px;border-radius:8px}
+.org-more:hover{background:var(--surface-2)}
+.org-none{color:var(--faint);font-size:13px;line-height:1.45;margin:0;padding:2px 10px 8px}
+@media (max-height:760px){.org-side{padding-top:16px}.org-side .brand{padding-bottom:14px}.org-side .side-foot{padding-top:10px;margin-top:6px}}
+
+/* main area */
+.org-hemoji{margin-right:10px}
+.org-empty .org-eicon{width:52px;height:52px;color:var(--faint);stroke-width:1.5}
+.org-empty p{font-size:15px;margin:14px 0 18px}
+
+/* tiles: badges row (pin, template · attachments, due), title, board label, up to 2 tag chips */
+.org-tile{padding-top:32px}
+.org-tile .card-badges{opacity:1;align-items:center;gap:6px}
+.org-tile .org-bl,.org-tile .org-br{gap:6px}
+.org-tile .org-ic{opacity:.8}
+.org-tile .org-ic:empty{display:none}
+.org-tchips{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;max-width:100%}
+.org-tchips .chip{max-width:118px;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;padding:1px 7px}
+/* due badges: solid chips, independent of the card color */
+.card-badges .org-due{gap:3px;padding:2px 7px;border-radius:6px;font-size:11px;box-shadow:0 0 0 1.5px #ffffffc0}
+.card-badges .org-due .i{width:12px;height:12px}
+.org-due.soon{background:var(--warn);color:var(--surface)}
+.org-due.overdue{background:var(--danger);color:var(--surface)}
+:root[data-theme=dark] .card-badges .org-due{box-shadow:0 0 0 1.5px #0000008c}
+
+/* card panel #info: view = due pill + tag chips; edit = Due date + Tags inputs */
+#info{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 16px}
+.org-pill{font-size:13px;padding:4px 10px;border-radius:8px;gap:6px}
+.org-pill .i{width:14px;height:14px}
+.org-info{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start;width:100%}
+.org-f{display:flex;flex-direction:column;gap:6px;min-width:0}
+.org-f>label{font-size:13px;font-weight:700;color:var(--muted)}
+.org-duef{flex:0 0 auto}
+.org-tagf{flex:1 1 300px}
+.org-row{display:flex;align-items:center;gap:4px}
+.org-date{height:40px;border:1px solid var(--border-strong);background:var(--surface);border-radius:10px;padding:0 10px;outline:none;font-size:14px;transition:border-color .15s,box-shadow .15s}
+.org-date:focus,.org-tagbox:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.org-clear:disabled{opacity:.35;cursor:default}
+.org-help{font-size:12px;color:var(--faint);line-height:1.4}
+.org-duehint.soon{color:var(--warn);font-weight:600}
+.org-duehint.overdue{color:var(--danger);font-weight:600}
+.org-tagbox{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:40px;padding:5px 8px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface);cursor:text;transition:border-color .15s,box-shadow .15s}
+.org-chips{display:contents}
+.org-tchip{padding-right:3px;gap:2px}
+.org-tchip.org-flash{animation:pulse .6s 2}
+.org-tx{border:0;background:transparent;width:20px;height:20px;padding:0;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
+.org-tx .i{width:12px;height:12px}
+.org-tx:hover{background:var(--surface-2);color:var(--text)}
+.org-tagin{flex:1 1 100px;min-width:100px;height:28px;border:0;outline:0;background:transparent;font-size:14px;padding:0 2px}
+.org-tagin::placeholder{color:var(--faint)}
+/* tag suggestions (inside the panel's .modal, which is the containing block for fixed children and covers the viewport) */
+.org-sug{position:fixed;z-index:10000;width:260px;max-height:240px;overflow:auto;margin:0;padding:6px;list-style:none;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);animation:pop .14s var(--ease)}
+.org-sug li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer;font-size:14px}
+.org-sug li small{color:var(--faint);font-size:12px;flex:none}
+.org-sug li span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org-sug li.cur,.org-sug li:hover{background:var(--accent-soft);color:var(--accent-text)}
+
+/* Ctrl+K quick switcher */
+.modal.center.org-k{align-items:flex-start;padding-top:min(12vh,96px)}
+.org-kdlg{width:min(600px,100%);padding:0;overflow:hidden;display:flex;flex-direction:column;max-height:min(560px,calc(100vh - 120px))}
+.org-kin{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border);flex:none}
+.org-kin>.i{color:var(--faint)}
+.org-kin input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:17px;padding:4px 0}
+.org-kin input::placeholder{color:var(--faint)}
+.org-klist{list-style:none;margin:0;padding:8px;overflow:auto;flex:1;min-height:0}
+.org-kopt{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:10px;cursor:pointer}
+.org-kopt>.i{color:var(--muted)}
+.org-kopt.cur{background:var(--accent-soft)}
+.org-kopt.cur>.i,.org-kopt.cur .org-klabel{color:var(--accent-text)}
+.org-kmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.org-klabel{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org-kmain small{color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org-kkind{flex:none;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--faint)}
+.org-kempty{margin:0;padding:30px 18px;text-align:center;color:var(--muted);font-size:15px}
+
+/* board emoji field + picker */
+.org-emojirow{display:flex;gap:8px;align-items:center}
+.dialog input.org-emojiin{width:64px;flex:none;text-align:center;font-size:20px;padding:7px 8px}
+.org-emojirow .secondary{padding:9px 12px;font-size:14px}
+.dialog .org-help{display:block;margin-top:6px}
+.org-emojipop{position:fixed;z-index:10000;display:grid;grid-template-columns:repeat(8,36px);gap:4px;padding:8px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-md);animation:pop .14s var(--ease)}
+.org-emo{width:36px;height:36px;border:0;border-radius:8px;background:transparent;font-size:20px;line-height:1;padding:0}
+.org-emo:hover,.org-emo.on{background:var(--accent-soft)}
+
+.org-side .addboard{width:100%}
+@media (forced-colors:active){.org-due{border:1px solid CanvasText}.org-kopt.cur,.org-sug li.cur{outline:2px solid Highlight}}

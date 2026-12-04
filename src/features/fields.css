@@ -1,1 +1,77 @@
-/* RedactPad 2.0 — fields styles */
+/* RedactPad 2.0 — fields styles (Track C1): template chips (#tpl), field rows (#fields, edit + view), password health */
+
+/* template chips on a new card */
+.fld-tpl{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.fld-tpl .chip{padding:6px 12px}
+.fld-tpl .chip .i{width:15px;height:15px}
+
+/* the fields slot */
+.cardfields{margin:0 0 22px}
+.fld-btn{width:30px;height:30px;border-radius:8px}
+.fld-btn .i{width:16px;height:16px}
+.fld-btn:disabled{opacity:.3;cursor:default}
+.fld-btn:disabled:hover{background:transparent;color:var(--muted)}
+.fld-tools{display:flex;align-items:center;gap:1px;flex:none}
+
+/* edit mode */
+.fld-edit{display:grid;gap:8px;margin-bottom:10px}
+.fld-row{display:grid;grid-template-columns:minmax(110px,170px) minmax(0,1fr) auto;align-items:center;column-gap:8px;row-gap:4px;padding:6px 6px 6px 8px;border:1px solid var(--border);border-radius:11px;background:var(--surface);transition:border-color .15s}
+.fld-row:focus-within{border-color:var(--border-strong)}
+.fld-row>.fld-tools{width:155px;justify-content:flex-end} /* same width in every row, so the value boxes line up */
+.fld-row input{min-width:0;width:100%;height:36px;border:1px solid transparent;border-radius:8px;background:transparent;padding:0 9px;outline:none;font-size:15px;transition:border-color .15s,background .15s,box-shadow .15s}
+.fld-row .fld-label{font-size:13px;font-weight:700;color:var(--muted)}
+.fld-row .fld-input{background:var(--surface-2)}
+.fld-row input:hover{border-color:var(--border)}
+.fld-row input:focus{border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 3px var(--accent-soft)}
+.fld-row input::placeholder{color:var(--faint);font-weight:400}
+.fld-row .fld-input[type=password]{letter-spacing:2px}
+.fld-row .fld-input[type=password]::placeholder{letter-spacing:normal}
+.fld-row input[type=date],.fld-row input[type=month]{color-scheme:inherit}
+.fld-hint{grid-column:2/4;font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:8px;padding:0 2px}
+.fld-hint:empty{display:none}
+.fld-t-totp .fld-hint{color:var(--danger)}
+.fld-meter{width:72px;height:5px;border-radius:5px;background:var(--surface-2);overflow:hidden;flex:none}
+.fld-meter i{display:block;height:100%;border-radius:5px;background:var(--danger);transition:width .2s}
+.fld-hint[data-l=Fair] .fld-meter i{background:var(--warn)}
+.fld-hint[data-l=Good] .fld-meter i,.fld-hint[data-l=Strong] .fld-meter i{background:var(--ok)}
+.fld-add{border:1px dashed var(--border-strong);background:transparent;color:var(--muted);border-radius:9px;padding:7px 12px;display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:14px;transition:border-color .15s,color .15s,background .15s}
+.fld-add .i{width:16px;height:16px}
+.fld-add:hover{border-color:var(--accent);color:var(--accent-text);background:var(--accent-soft)}
+
+/* view mode */
+.fld-view{margin:0;display:grid;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.fld-vrow{display:grid;grid-template-columns:minmax(110px,170px) minmax(0,1fr);align-items:center;gap:12px;padding:7px 8px 7px 14px;min-height:46px}
+.fld-vrow+.fld-vrow{border-top:1px solid var(--border)}
+.fld-vrow dt{font-size:13px;font-weight:700;color:var(--muted);overflow-wrap:anywhere}
+.fld-vrow dd{margin:0;display:flex;align-items:center;gap:8px;min-width:0}
+.fld-v{flex:1;min-width:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15.5px;overflow-wrap:anywhere;white-space:pre-wrap}
+.fld-secret{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;letter-spacing:1px;color:var(--muted);user-select:none}
+.fld-secret.shown{color:var(--text);letter-spacing:normal;user-select:text}
+.fld-note{font-size:12.5px;color:var(--muted);white-space:normal}
+.fld-link{border:0;background:none;padding:0;color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;font-size:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.fld-link:hover{color:var(--accent-hover)}
+.fld-code{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;font-size:20px;font-weight:700;letter-spacing:2px;font-variant-numeric:tabular-nums;color:var(--text)}
+.fld-ring{width:20px;height:20px;transform:rotate(-90deg);flex:none}
+.fld-ring circle{fill:none;stroke:var(--border-strong);stroke-width:2.6}
+.fld-ring .fld-ring-fg{stroke:var(--accent);stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--fld-left,100));stroke-linecap:round;transition:stroke-dashoffset 1s linear}
+.fld-ring.ending .fld-ring-fg{stroke:var(--danger)}
+.fld-preview .fld-vrow{min-height:38px}
+@media (prefers-reduced-motion:reduce){.fld-ring .fld-ring-fg,.fld-meter i{transition:none}}
+@media (forced-colors:active){.fld-ring .fld-ring-fg{stroke:Highlight}.fld-ring circle{stroke:GrayText}}
+
+/* password health */
+.dialog.fld-health{width:min(620px,100%);display:flex;flex-direction:column}
+.fld-sum{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.fld-sum .fld-c-weak{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
+.fld-sum .fld-c-reused{border-color:var(--warn);color:var(--warn);background:var(--warn-soft)}
+.fld-sum .fld-c-old{border-color:var(--border-strong);background:var(--surface-2)}
+.fld-issues{overflow:auto;min-height:0;max-height:min(360px,calc(100vh - 290px));margin:0 -4px;padding:0 4px}
+.fld-issue .list-main{display:flex;flex-direction:column;gap:2px}
+.fld-issue .list-main b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fld-issue .list-main small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fld-badges{display:flex;gap:5px;flex:none}
+.fld-open{padding:7px 13px;font-size:14px;flex:none;background:var(--surface);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.fld-open:hover{background:var(--surface);box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent-text)}
+.fld-issue .badge:not(.soon):not(.overdue){background:var(--surface);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.fld-empty{margin:8px 0 0;padding:18px;border-radius:12px;background:var(--surface-2);color:var(--muted);text-align:center}
+.fld-ok{color:var(--ok);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600}

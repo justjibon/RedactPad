@@ -1,6 +1,7 @@
 // In-memory stand-in for src/vault.js (spec 3.0 API) used by test/main.test.js.
 // It follows the same function names, arguments, return shapes and VaultError codes; behavior is simplified.
 // Controls: fv.delays[name] = ms, fv.fail[name] = {code, message} (one-shot), fv.calls (ordered log with start/end markers).
+// Like the real one, gc and exportBackup stop at a safe point (code "locked", logged "cancel:<name>") once opts.cancelled() is true.
 const fs = require("fs");
 const crypto = require("crypto");
 const path = require("path");
@@ -20,9 +21,16 @@ function createFakeVault() {
     calls: [], delays: {}, fail: {}, wiped: [], written: []
   };
   const log = (...a) => fv.calls.push(a.join(":"));
-  async function step(name, state) {
+  async function step(name, state, opts) {
     log("start", name);
-    if (fv.delays[name]) await sleep(fv.delays[name]);
+    const cancelled = typeof opts?.cancelled === "function" ? opts.cancelled : null;
+    if (fv.delays[name] && !cancelled) await sleep(fv.delays[name]);
+    else if (fv.delays[name]) { // checkpoints every 20 ms
+      for (const t0 = Date.now(); Date.now() - t0 < fv.delays[name];) {
+        if (cancelled()) { log("cancel", name); throw new VaultError("locked", "The vault is locked."); }
+        await sleep(Math.min(20, fv.delays[name]));
+      }
+    }
     if (state && (!state.key || state.key.every(b => b === 0))) throw new Error("fake vault: used a wiped key in " + name);
     const f = fv.fail[name];
     if (f) { delete fv.fail[name]; log("end", name); throw new VaultError(f.code, f.message); }
@@ -84,7 +92,7 @@ function createFakeVault() {
     if (!b) throw new VaultError("missing", "This attachment's file is missing.");
     return Buffer.from(b);
   };
-  fv.gc = async state => { await step("gc", state); end("gc"); return { deleted: [] }; };
+  fv.gc = async (state, opts) => { fv.gcOpts = opts; await step("gc", state, opts); end("gc"); return { deleted: [] }; };
   fv.listBackups = async state => {
     await step("listBackups", state); end("listBackups");
     return rec(state).backups.map(({ name, kind, date, savedAt, size }) => ({ name, kind, date, savedAt, size }));
@@ -102,8 +110,9 @@ function createFakeVault() {
     v.data = clone(b.data);
     return { data: clone(b.data) };
   };
-  fv.exportBackup = async (state, destDir, { onProgress } = {}) => {
-    await step("exportBackup", state);
+  fv.exportBackup = async (state, destDir, opts = {}) => {
+    const { onProgress } = opts;
+    await step("exportBackup", state, opts);
     onProgress && onProgress({ op: "export", done: 1, total: 1 });
     end("exportBackup");
     return path.join(destDir, "RedactPad backup 2026-12-04");

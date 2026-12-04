@@ -430,9 +430,10 @@ function trapTab(e) {
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
-function modal(html, { cls = "", wide = false, dismiss } = {}) {
+// dialogCls goes on the <section> before it is shown, so the size is right from the first frame.
+function modal(html, { cls = "", wide = false, dialogCls = "", dismiss } = {}) {
   const wrap = document.createElement("div"); wrap.className = "modal center " + cls;
-  wrap.innerHTML = `<section class="dialog ${wide ? "wide" : ""}" role="dialog" aria-modal="true">${html}</section>`;
+  wrap.innerHTML = `<section class="dialog ${wide ? "wide" : ""} ${dialogCls}" role="dialog" aria-modal="true">${html}</section>`;
   const layer = openLayer(wrap, { dismiss });
   wrap.addEventListener("mousedown", e => { if (e.target === wrap) layer.dismiss(); });
   const first = wrap.querySelector("input,textarea"); (first || wrap.querySelector("button"))?.focus({ preventScroll: true }); // a dialog that overflows opens at its top
@@ -1081,8 +1082,8 @@ function showSettings() {
   const wrap = modal(`<header class="set-head"><h2 id="set-title">Settings</h2><p>Stored inside your encrypted vault, so they travel with it.</p></header>
   <div class="set-main"><div class="set-rail" role="tablist" aria-orientation="vertical" aria-label="Settings sections">${Object.entries(panes).map(([id, [label, icon]]) => `<button type="button" role="tab" id="tab-${id}" aria-controls="pane-${id}" aria-selected="${id === settingsPane}" tabindex="${id === settingsPane ? 0 : -1}" data-pane="${id}">${ico(icon)}${esc(label)}</button>`).join("")}</div>
   ${Object.entries(panes).map(([id, [, , rows]]) => `<div class="set-pane" role="tabpanel" id="pane-${id}" aria-labelledby="tab-${id}" ${id === settingsPane ? "" : "hidden"}>${rows.join("")}</div>`).join("")}</div>
-  <footer class="set-foot"><span class="meta" id="ver"></span><button class="primary" id="done">Done</button></footer>`, { cls: "settings-modal" });
-  const dlg = wrap.querySelector(".dialog"); dlg.classList.add("settings"); dlg.setAttribute("aria-labelledby", "set-title");
+  <footer class="set-foot"><span class="meta" id="ver"></span><button class="primary" id="done">Done</button></footer>`, { cls: "settings-modal", dialogCls: "settings" });
+  const dlg = wrap.querySelector(".dialog"); dlg.setAttribute("aria-labelledby", "set-title");
   window.atlas.version().then(v => { const e = wrap.querySelector("#ver"); if (e) { e.textContent = "RedactPad v" + v + (vaultPath ? " · " + vaultPath : ""); e.title = e.textContent; } });
   const changed = () => { lastActive = Date.now(); renderNav(); renderCards(false); };
   // rail
@@ -1173,8 +1174,7 @@ function showShortcuts() {
     ["Lock vault", `${MOD} L`], ["Panic: lock and minimize", panic || "-"], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`],
     ["Close dialog / panel", "Esc"], ["This list", "?"]];
   const keys = k => k === "-" ? `<span class="sc-off">Not set</span>` : k.split("|").map(g => g.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join("")).join(`<span class="sc-or">/</span>`);
-  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${esc(l)}</span><span>${keys(k)}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`, { cls: "shortcuts" });
-  wrap.querySelector(".dialog").classList.add("sc-dialog");
+  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${esc(l)}</span><span>${keys(k)}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`, { cls: "shortcuts", dialogCls: "sc-dialog" });
   wrap.querySelector(".dialog").scrollTop = 0;
   wrap.querySelector("#ok").onclick = () => closeLayer(wrap);
 }

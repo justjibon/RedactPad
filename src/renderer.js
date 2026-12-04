@@ -767,7 +767,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     cleanups.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
   };
   // Switching to edit keeps your place: same scroll position and the same find match.
-  const reopenEdit = (extra = {}) => { const f = finder.state(), top = pb.scrollTop; closeNow(); return openCard(cardId, false, true, { find: f.query, index: f.index, scrollTop: top, keepFind: true, attCache: cache, ...extra }); };
+  const reopenEdit = (extra = {}) => { const f = finder.state(), top = pb.scrollTop; closeNow(); return openCard(cardId, false, true, { find: f.query, index: f.index, scrollTop: top, keepFind: true, attCache: cache, findState: f, ...extra }); };
   const closeNow = () => { ended(); const i = layers.findIndex(l => l.el === wrap); if (i >= 0) layers.splice(i, 1); wrap.remove(); };
   const layer = openLayer(wrap, {
     onClose: ended,
@@ -929,11 +929,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   wrap.find = finder.focus; wrap.findStep = finder.step;
   hook(wireDrafts);
   drawFiles(); meta(); grow();
-  if (opts.scrollTop != null) pb.scrollTop = opts.scrollTop;
-  if (opts.find) {
-    const hits = finder.set(opts.find, { index: opts.index || 0, scroll: opts.scrollTop == null ? "instant" : false, select: "caret" });
-    if (!hits && !opts.keepFind) finder.set("", { scroll: false, select: false }); // matched only the title/board: don't show "No results"
-  }
+  finder.start(opts, ctx); // scroll position, carried-over query and caret (wireFind, C2)
   (viewOnly ? q("#edit") : isNew ? q("#title") : ta)?.focus({ preventScroll: true });
   wrap.isEditor = true;
   return ctx;
@@ -951,79 +947,200 @@ function showAttachInfo() {
   });
 }
 
-/* ---------- find in card ----------
-   The note is a <textarea>, which can't style parts of its text, so matches are painted on a
-   "mirror" div placed exactly behind it with identical text and layout; only the <mark>
-   backgrounds of the mirror are visible through the transparent textarea. */
-function wireFind(wrap, { ta, pb, mirror, files }) {
+/* ---------- find in card (C2) ----------
+   Covers the note and attachment names in both modes. Highlights use the CSS Custom Highlight API ("find", "find-cur"), so
+   the DOM never changes for them: in edit mode (and Show source) the ranges lie over the mirror, ONE text node with the note's
+   text behind the transparent textarea (so it wraps exactly like the textarea); in view mode over the formatted note, through
+   the target wireNoteView returns (matches in hidden redactions count; the current one is revealed while current). Counts stop
+   at 10,000 ("10,000+") and only the matches around the current one are painted, so dense queries stay fast. */
+function wireFind(wrap, { ta, pb, mirror, files, view }) {
   const el = s => wrap.querySelector(s);
   const box = el("#cfwrap"), input = el("#cfind"), count = el("#cfcount"), prev = el("#cfprev"), next = el("#cfnext");
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const BIG = 30000; // in longer notes, repaint after a short pause instead of on every keystroke
-  let ranges = [], marks = [], cur = -1, timer = 0, pending = null;
-  function paint() {
-    const text = ta.value, query = input.value;
-    ranges = findRanges(text, query);
-    mirror.innerHTML = ranges.length ? markRanges(text, ranges) : "";
-    files.querySelectorAll("[data-fname]").forEach(n => { n.innerHTML = markRanges(n.dataset.fname, findRanges(n.dataset.fname, query)); });
-    marks = [...mirror.querySelectorAll("mark"), ...files.querySelectorAll("mark")];
-  }
-  // select: true selects the match in the note, "caret" puts the cursor right after it, false leaves the cursor alone.
-  function show({ scroll = false, select = false } = {}) {
-    const active = !!input.value.trim(), n = marks.length;
-    marks.forEach((m, i) => m.classList.toggle("cur", i === cur));
-    box.classList.toggle("active", !!input.value);
-    count.textContent = !active ? "" : n ? `${cur + 1}/${n}` : "No results";
-    count.classList.toggle("none", active && !n);
-    prev.disabled = next.disabled = !n;
-    const m = marks[cur]; if (!m) return;
-    if (select && cur < ranges.length) { const [s, e] = ranges[cur]; try { ta.setSelectionRange(select === "caret" ? e : s, e); } catch { /* ignore */ } }
-    if (scroll) {
-      const r = m.getBoundingClientRect(), p = pb.getBoundingClientRect(), margin = 56;
-      if (r.top < p.top + margin || r.bottom > p.bottom - margin)
-        pb.scrollTo({ top: pb.scrollTop + r.top - p.top - pb.clientHeight * 0.35, behavior: scroll === "instant" || reduceMotion.matches ? "auto" : "smooth" });
+  const BIG = 30000, CAP = 10000, WIN = 1000, HEAVY = 1000;
+  // The visible count changes while you type in the note, so it is not the live region: a hidden one speaks on query/step changes.
+  const say = document.createElement("span"); say.className = "cf-live"; say.setAttribute("aria-live", "polite"); box.append(say);
+  count.removeAttribute("aria-live"); count.setAttribute("aria-hidden", "true");
+  let body = [], atts = [], over = false, cur = -1, lo = 0, hi = 0, timer = 0, pending = null, mirrorText = null, hl = null, hlCur = null, closed = false;
+  const html = () => !!view && !view.source; // the formatted view is showing (not Show source, not edit mode)
+  const total = () => body.length / 2 + atts.length;
+  const setMirror = t => { if (mirrorText !== t) { mirror.textContent = t; mirrorText = t; } };
+  const mk = (node, s, e, liveRange) => { if (!liveRange) return new StaticRange({ startContainer: node, startOffset: s, endContainer: node, endOffset: e }); const r = document.createRange(); r.setStart(node, s); r.setEnd(node, e); return r; };
+  function search() { // body: [s, e, s, e, ...] in the note (raw offsets, or offsets in view.text); atts: [{node, s, e}]
+    const q = input.value; body = []; atts = []; over = false;
+    if (!q.trim()) return;
+    let re; try { re = new RegExp(escRe(q), "giu"); } catch { return; }
+    const hay = html() ? view.text : ta.value;
+    for (let m; (m = re.exec(hay));) { if (!m[0]) { re.lastIndex++; continue; } if (body.length >= CAP * 2) { over = true; return; } body.push(m.index, m.index + m[0].length); }
+    for (const n of files.querySelectorAll("[data-fname]")) {
+      const node = n.firstChild; if (node?.nodeType !== 3) continue;
+      re.lastIndex = 0;
+      for (let m; (m = re.exec(node.data));) { if (!m[0]) { re.lastIndex++; continue; } if (total() >= CAP) { over = true; return; } atts.push({ node, s: m.index, e: m.index + m[0].length }); }
     }
   }
+  function rangeAt(i, liveRange) {
+    const nb = body.length / 2;
+    if (i < 0) return null;
+    if (i < nb) {
+      if (html()) return view.range(body[2 * i], body[2 * i + 1], liveRange);
+      const node = mirror.firstChild; return node ? mk(node, body[2 * i], body[2 * i + 1], liveRange) : null;
+    }
+    const a = atts[i - nb]; return a?.node.isConnected ? mk(a.node, a.s, a.e, liveRange) : null;
+  }
+  const own = (name, h) => { if (CSS.highlights.get(name) === h) CSS.highlights.delete(name); };
+  function clearMarks() { own("find", hl); own("find-cur", hlCur); hl = hlCur = null; setMirror(""); if (view) { view.current(null); view.outline([]); } }
+  function paint() {
+    const n = total(), nb = body.length / 2;
+    if (!n) return clearMarks();
+    if (!html()) setMirror(nb ? ta.value : "");
+    lo = Math.max(0, Math.min(cur - WIN, n - 2 * WIN)); hi = Math.min(n, lo + 2 * WIN);
+    if (html()) {
+      view.current(cur < nb ? body[2 * cur] : null, cur < nb ? body[2 * cur + 1] : null);
+      const others = []; for (let i = lo; i < Math.min(hi, nb); i++) if (i !== cur) others.push([body[2 * i], body[2 * i + 1]]);
+      view.outline(others);
+    }
+    const h = new Highlight(); for (let i = lo; i < hi; i++) { const r = rangeAt(i); if (r) h.add(r); }
+    own("find", hl); hl = h; CSS.highlights.set("find", h);
+    paintCur();
+  }
+  function paintCur() {
+    const r = rangeAt(cur); own("find-cur", hlCur); hlCur = null;
+    if (r) { hlCur = new Highlight(r); hlCur.priority = 1; CSS.highlights.set("find-cur", hlCur); }
+  }
+  // Scroll the current match into view (both axes) when it is outside the panel's margins.
+  function reveal(how) {
+    const r = rangeAt(cur, true); if (!r) return;
+    const rc = r.getBoundingClientRect(), p = pb.getBoundingClientRect(), margin = 56;
+    if (!rc.width && !rc.height && !rc.top) return;
+    let top = null, left = null;
+    if (rc.top < p.top + margin || rc.bottom > p.bottom - margin) top = pb.scrollTop + rc.top - p.top - pb.clientHeight * 0.35;
+    if (rc.right > p.left + pb.clientWidth - 8 || rc.left < p.left) left = Math.max(0, pb.scrollLeft + rc.left - p.left - 24);
+    if (top != null || left != null) pb.scrollTo({ top: top ?? pb.scrollTop, left: left ?? pb.scrollLeft, behavior: how === "instant" || reduceMotion.matches ? "auto" : "smooth" });
+  }
+  // select: true selects the match in the note, "caret" puts the cursor right after it, false leaves the cursor alone.
+  function show({ scroll = false, select = false, announce = false } = {}) {
+    const active = !!input.value.trim(), n = total(), nb = body.length / 2;
+    box.classList.toggle("active", !!input.value);
+    const t = !active ? "" : n ? `${cur + 1}/${over ? "10,000+" : n}` : "No results";
+    if (count.textContent !== t) count.textContent = t;
+    count.classList.toggle("none", active && !n);
+    prev.disabled = next.disabled = !n;
+    if (announce) { const s = !active ? "" : n ? `${cur + 1} of ${over ? "more than 10,000" : n}` : "No results"; if (say.textContent !== s) say.textContent = s; }
+    if (cur < 0) return;
+    if (select && cur < nb && !html()) { try { ta.setSelectionRange(select === "caret" ? body[2 * cur + 1] : body[2 * cur], body[2 * cur + 1]); } catch { /* ignore */ } }
+    if (scroll) reveal(scroll);
+  }
   function run(o = {}) {
-    const { keep = false, index = 0, scroll = true, select = true } = o;
+    const { keep = false, index = 0, scroll = true, select = true, quiet = false } = o;
     clearTimeout(timer); pending = null; mirror.classList.remove("stale");
-    paint();
-    cur = marks.length ? Math.min(Math.max(keep ? cur : index, 0), marks.length - 1) : -1;
-    show({ scroll, select });
+    const old = cur; search();
+    const n = total(); cur = n ? Math.min(Math.max(keep ? old : index, 0), n - 1) : -1;
+    paint(); show({ scroll, select, announce: !quiet });
   }
   const later = (o, ms) => { clearTimeout(timer); pending = o; timer = setTimeout(() => run(o), ms); };
   const flush = () => { const o = pending; if (o) run(o); return o; };
+  const big = () => (html() ? view.text.length : ta.value.length) > BIG;
   function step(d) {
     const o = flush(); if (o && !o.keep) return; // a new query was still waiting: jumping to its first match is this step
-    if (!marks.length) return;
-    cur = (cur + d + marks.length) % marks.length; show({ scroll: true, select: true });
+    const n = total(); if (!n) return;
+    cur = (cur + d + n) % n;
+    if (html() || cur < lo || cur >= hi) paint(); else paintCur();
+    show({ scroll: true, select: true, announce: true });
   }
   const clear = () => { input.value = ""; run({ scroll: false, select: false }); };
-  input.addEventListener("input", () => { if (ta.value.length > BIG) later({}, 120); else run(); });
+  const focusNote = () => (view ? view.focus() : ta.focus({ preventScroll: true }));
+  const onQuery = () => { if (big()) later({}, 120); else run(); };
+  input.addEventListener("input", e => { if (!e.isComposing) onQuery(); }); // during IME composition, search once it is committed
+  input.addEventListener("compositionend", onQuery);
   input.addEventListener("keydown", e => {
-    if (e.isComposing || e.keyCode === 229) return; // Enter/Esc that confirm or cancel IME input (e.g. Japanese) belong to the IME
+    if (e.isComposing || e.keyCode === 229) return; // Enter that confirms IME input (e.g. Japanese) belongs to the IME
     if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-    else if (e.key === "Escape") { // first Esc clears the search, the next one goes back to the note; the card stays open
-      e.preventDefault(); e.stopPropagation();
-      if (input.value) clear(); else ta.focus({ preventScroll: true });
-    }
+  });
+  // Esc anywhere in the bar (input or its buttons): first clears the search, then goes back to the note; the card stays open.
+  box.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault(); e.stopPropagation();
+    if (input.value) { clear(); input.focus(); } else focusNote();
   });
   prev.onclick = () => step(-1);
   next.onclick = () => step(1);
   el("#cfclear").onclick = () => { clear(); input.focus(); };
+  if (view) {
+    view.repaint = () => { if (!closed && total()) { paint(); show(); } }; // a redaction was shown or hidden
+    view.onswitch = () => { if (!closed) { clearMarks(); run({ keep: true, scroll: false, select: false, quiet: true }); } }; // Show source toggled
+  }
+  const yOf = r => (r ? r.getBoundingClientRect().top - pb.getBoundingClientRect().top : null);
+  const caretY = off => { // where offset `off` of the note sits, measured on a hidden copy of the mirror
+    const probe = mirror.cloneNode(false); probe.removeAttribute("id"); probe.className = "body-mirror"; probe.style.visibility = "hidden";
+    probe.textContent = ta.value.slice(0, off); const mark = probe.appendChild(document.createElement("span")); mark.textContent = "​";
+    ta.parentElement.appendChild(probe); const y = mark.getBoundingClientRect().top - pb.getBoundingClientRect().top; probe.remove(); return y;
+  };
+  const lineStart = (t, line) => { let at = 0; for (let k = 0; k < line && at >= 0; k++) { at = t.indexOf("\n", at); if (at >= 0) at++; } return at < 0 ? t.length : at; };
+  const destroy = () => { closed = true; clearTimeout(timer); pending = null; own("find", hl); own("find-cur", hlCur); hl = hlCur = null; setMirror(""); };
   show();
   return {
     step,
     focus: () => { input.focus(); input.select(); },
-    refresh() { // text or attachments changed: repaint without moving the cursor
-      if (!input.value.trim() && !marks.length && !mirror.firstChild) return; // nothing highlighted, nothing to do
+    refresh() { // the note text or the attachments changed: repaint without moving the cursor or announcing
+      if (closed) return;
+      if (!input.value.trim()) { if (hl) clearMarks(); return; }
       if (pending && !pending.keep) return; // a new query is about to be painted anyway
-      if (ta.value.length <= BIG) return run({ keep: true, scroll: false, select: false });
-      mirror.classList.add("stale"); // hide highlights that no longer line up until typing pauses
-      later({ keep: true, scroll: false, select: false }, 150);
+      if (!((!html() && ta.value.length > BIG) || total() > HEAVY)) return run({ keep: true, scroll: false, select: false, quiet: true });
+      if (!html()) mirror.classList.add("stale"); // hide highlights that no longer line up until typing pauses
+      later({ keep: true, scroll: false, select: false, quiet: true }, 150);
     },
-    set: (query, o) => { input.value = query || ""; run(o); return marks.length; },
-    state: () => { flush(); return { query: input.value, index: cur }; }
+    set: (query, o) => { input.value = query || ""; run(o); return total(); },
+    // Where the user is, for View → Edit: the query, the current match as an index among the raw note's matches (+ attachments),
+    // and an anchor (the caret offset after the match, or the first visible line) with its height in the panel.
+    state() {
+      flush();
+      const q = input.value, nb = body.length / 2, st = { query: q, index: cur };
+      if (cur >= 0 && cur < nb) {
+        st.y = yOf(rangeAt(cur, true));
+        if (!html()) st.caret = body[2 * cur + 1];
+        else {
+          st.caret = view.raw(body[2 * cur + 1] - 1) + 1;
+          const raw = findRanges(ta.value, q), i = raw.findIndex(r => r[1] >= st.caret);
+          st.index = Math.min(CAP - 1, i < 0 ? raw.length - 1 : i);
+        }
+      } else if (cur >= nb && html()) st.index = Math.min(CAP, findRanges(ta.value, q).length) + (cur - nb);
+      else if (cur < 0 && html()) st.anchor = view.anchor();
+      else if (cur < 0 && view) { // Show source: the first visible line of the read-only textarea
+        const tr = ta.getBoundingClientRect(), cp = document.caretPositionFromPoint?.(tr.left + 10, Math.max(pb.getBoundingClientRect().top, tr.top) + 20);
+        if (cp?.offsetNode === ta) { const line = ta.value.slice(0, cp.offset).split("\n").length - 1; st.anchor = { line, y: caretY(lineStart(ta.value, line)) }; }
+      }
+      return st;
+    },
+    // Called once by openCard after the panel is built: restores the scroll position, the carried-over query and the caret.
+    start(opts, ctx) {
+      ctx.onClose(destroy);
+      const f = opts.findState || null, editable = !view && !ta.readOnly;
+      if (opts.scrollTop != null && !f) pb.scrollTop = opts.scrollTop;
+      const place = () => {
+        if (closed) return;
+        const nb = body.length / 2;
+        if (cur >= 0 && cur < nb) { // a note match: caret right after it, at the height it had in the view
+          if (editable) { try { ta.setSelectionRange(body[2 * cur + 1], body[2 * cur + 1]); } catch { /* ignore */ } }
+          if (f?.y != null) { const y = yOf(rangeAt(cur, true)); if (y != null) pb.scrollTop += y - f.y; }
+          if (f || opts.scrollTop == null) reveal("instant");
+        } else if (cur >= nb) reveal("instant"); // an attachment name: keep it in view
+        else if (editable && f?.anchor) { // no note match: keep the first visible line, and put the caret there
+          const off = lineStart(ta.value, f.anchor.line); pb.scrollTop += caretY(off) - f.anchor.y; ta.setSelectionRange(off, off);
+        } else if (editable && pb.scrollTop > 0) {
+          const tr = ta.getBoundingClientRect(), cp = document.caretPositionFromPoint?.(tr.left + 10, Math.max(pb.getBoundingClientRect().top, tr.top) + 20);
+          if (cp?.offsetNode === ta) ta.setSelectionRange(cp.offset, cp.offset);
+        }
+      };
+      if (!opts.find) return place();
+      const go = () => {
+        if (closed) return;
+        input.value = opts.find; run({ index: opts.index || 0, scroll: false, select: false, quiet: true });
+        if (!total() && !opts.keepFind) { input.value = ""; run({ scroll: false, select: false, quiet: true }); } // matched only the title or board
+        place();
+      };
+      if (!f && big()) { input.value = opts.find; box.classList.add("active"); requestAnimationFrame(() => setTimeout(go, 0)); } // big note: show the panel first
+      else go();
+    }
   };
 }
 function showImage(items, pos, load) { // items: image attachments, load(att) → Promise<data URL | null>

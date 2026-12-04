@@ -1,1 +1,72 @@
-/* RedactPad 2.0 — notes styles */
+/* RedactPad 2.0 — notes styles (Track C2): formatted view, redaction bars, checklists, links, formatting toolbar */
+
+/* formatted view: one block per source line, spaces kept like the editor */
+.note-view{font-size:17px;line-height:1.75;overflow-wrap:anywhere;min-height:48px;padding:2px;border-radius:6px}
+.note-view:focus{outline:0}
+.note-view:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.note-view [data-line]{margin:0;white-space:pre-wrap;tab-size:8}
+.note-none{margin:0;color:var(--faint)}
+.note-view .note-h{font-weight:700;line-height:1.35;letter-spacing:-.2px;margin:.55em 0 .2em}
+.note-view .note-h:first-child{margin-top:0}
+.note-view h2.note-h{font-size:1.45em}
+.note-view h3.note-h{font-size:1.25em}
+.note-view h4.note-h{font-size:1.08em}
+.note-view strong{font-weight:700}
+.note-code{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.88em;background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:0 4px}
+.note-view s{text-decoration-thickness:1.5px}
+.note-q{border-left:3px solid var(--border-strong);padding-left:14px;color:var(--muted)}
+.note-hr{border:0;border-top:1px solid var(--border-strong);margin:.8em 0}
+.note-pre{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.86em;line-height:1.6;background:var(--surface-2);padding:0 14px}
+.note-fence{font-family:"Cascadia Mono",Consolas,"Courier New",monospace;font-size:.75em;line-height:1.6;color:var(--muted);background:var(--surface-2);padding:2px 14px;min-height:.9em}
+.note-fence:has(+.note-pre){border-radius:8px 8px 0 0}
+.note-pre+.note-fence{border-radius:0 0 8px 8px}
+/* lists: bullets drawn by CSS (the "- " marker is not part of the text); numbered items keep their number as text */
+.note-list{list-style:none;margin:0;padding:0}
+.note-list>li{position:relative;padding-left:1.45em}
+.note-li::before{content:"";position:absolute;left:.45em;top:.78em;width:.36em;height:.36em;border-radius:50%;background:var(--muted)}
+.note-num{padding-left:.2em!important}
+.note-list>.note-l1{margin-left:1.3em}.note-list>.note-l2{margin-left:2.6em}.note-list>.note-l3{margin-left:3.9em}.note-list>.note-l4{margin-left:5.2em}
+.note-check{padding-left:0!important}
+.note-cl{display:flex;gap:.5em;align-items:flex-start;cursor:pointer}
+.note-cb{flex:none;width:1.05em;height:1.05em;margin:.36em 0 0;accent-color:var(--accent);cursor:pointer}
+.note-cb:disabled{cursor:default}
+.note-cl:has(.note-cb:disabled){cursor:default}
+.note-ct{min-width:0;white-space:pre-wrap}
+.note-done>.note-cl>.note-ct{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--faint)}
+/* links: buttons that open through the "Open link" confirm */
+button.note-link{border:0;padding:0;margin:0;background:none;font:inherit;line-height:inherit;color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;text-align:left;cursor:pointer;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:baseline;border-radius:3px}
+button.note-link:hover{color:var(--accent-hover);text-decoration-thickness:2px}
+button.note-link:focus-visible{outline-offset:1px}
+/* redaction: a bar while hidden (its text isn't in the page), the text in a tinted span while shown */
+.note-redact{display:inline-block;vertical-align:-.12em;height:1.05em;padding:0;margin:0 1px;border:0;border-radius:3px;background:var(--text);opacity:.82;cursor:pointer;forced-color-adjust:none;user-select:none;transition:opacity .15s}
+button.note-redact:hover{opacity:1}
+.note-redact:focus-visible{outline:2px solid var(--accent);outline-offset:2px;opacity:1}
+.note-w1{width:1.7em}.note-w2{width:2.6em}.note-w3{width:3.7em}.note-w4{width:5em}.note-w5{width:6.6em}.note-w6{width:8.2em}
+.note-redact.note-hit{outline:2px solid var(--find-cur);outline-offset:2px;opacity:1}
+.note-redact[aria-expanded="true"]{width:1.3em;height:1.3em;vertical-align:-.25em;background:transparent;color:var(--muted);opacity:1;display:inline-grid;place-items:center;border-radius:5px}
+.note-redact[aria-expanded="true"]:hover{background:var(--surface-2);color:var(--text)}
+.note-redact[aria-expanded="true"] .i{width:.85em;height:.85em}
+.note-reveal{background:var(--warn-soft);color:var(--text);border-radius:3px;padding:0 2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+span.note-redact{cursor:default}
+@media (forced-colors:active){
+  .note-redact{background:CanvasText;opacity:1}
+  .note-redact:focus-visible,.note-redact.note-hit{outline-color:Highlight}
+  .note-redact[aria-expanded="true"]{background:Canvas;color:ButtonText;border:1px solid ButtonText}
+  .note-reveal{forced-color-adjust:none;background:Canvas;color:CanvasText;outline:1px dashed CanvasText}
+}
+/* Show source bar (view mode, in #tools) */
+.note-srcbar{display:flex;align-items:center;gap:10px;padding:8px 12px;margin-bottom:12px;border-radius:10px;background:var(--surface-2);color:var(--muted);font-size:14px}
+.note-srcbar>span{flex:1;min-width:0}
+.note-srcbar .i{width:16px;height:16px}
+.note-srcback{border:1px solid var(--border-strong);background:var(--surface);color:var(--text);border-radius:8px;padding:5px 10px;font-size:13px;font-weight:600}
+.note-srcback:hover{border-color:var(--accent);color:var(--accent-text)}
+/* edit toolbar */
+.note-tools{display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:0 0 10px -6px}
+.note-tool{border:0;background:transparent;color:var(--muted);height:32px;min-width:32px;padding:0 7px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:13.5px;font-weight:600;transition:background .15s,color .15s}
+.note-tool .i{width:17px;height:17px}
+.note-tool:hover{background:var(--surface-2);color:var(--text)}
+.note-tool:active{transform:scale(.94)}
+.note-tool-redact{color:var(--text);border:1px solid var(--border-strong);padding:0 10px 0 8px}
+.note-tool-redact:hover{border-color:var(--accent);color:var(--accent-text);background:var(--accent-soft)}
+.note-sep{width:1px;height:18px;background:var(--border);margin:0 6px}
+@media (prefers-reduced-motion:reduce){.note-redact,.note-tool{transition:none}.note-tool:active{transform:none}}

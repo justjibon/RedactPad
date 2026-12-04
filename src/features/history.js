@@ -55,7 +55,7 @@ function histWordDiff(a, b) { // bag of words: [added in b, removed from a]
 function histSummary(v, older) {
   if (!older) return "Oldest kept version";
   const [add, rem] = histWordDiff(older.body, v.body), out = [];
-  if (add || rem) out.push(`+${add} / −${rem} word${add + rem === 1 ? "" : "s"}`);
+  if (add || rem) out.push(`+${add} / −${rem} words`); // two numbers: always "words"
   if (older.title !== v.title) out.push("title changed");
   if (histFieldSig(older) !== histFieldSig(v)) out.push("fields changed");
   if (JSON.stringify(older.tags) !== JSON.stringify(v.tags)) out.push("tags changed");
@@ -298,7 +298,7 @@ function histReview() {
       const bd = loc?.b || data.boards.find(b => b.id === d.boardId) || board();
       const title = d.card.title.trim() || (isNew ? "New card" : "Untitled card");
       return `<div class="list-row hist-draft" role="group" aria-label="${esc(title)}"><span class="hist-draft-ico">${ico(isNew ? "plus" : "edit")}</span><div class="list-main"><b class="pv">${esc(title)}</b><small><span class="pv">${esc(bd.name)}</span>${isNew ? " · new card" : ""} · ${esc(fmtDateTime(d.at))}${d.older ? " · an older draft is kept too" : ""}</small></div>
-        <button type="button" class="secondary" data-hd-discard="${esc(d.key)}">Discard</button><button type="button" class="primary" data-hd-restore="${esc(d.key)}">Restore</button></div>`;
+        <button type="button" class="primary" data-hd-restore="${esc(d.key)}">Restore</button><button type="button" class="secondary" data-hd-discard="${esc(d.key)}">Discard</button></div>`;
     }).join("");
     q("#hdList").querySelectorAll("[data-hd-restore]").forEach(btn => btn.onclick = () => { closeLayer(wrap); histRestoreDraft(btn.dataset.hdRestore); });
     q("#hdList").querySelectorAll("[data-hd-discard]").forEach(btn => btn.onclick = async () => {

@@ -302,14 +302,26 @@ function stripRedactions(text, replacement = "[redacted]") {
    so every caller's promise resolves with the result of the save that included its changes. Failures show the sticky save
    banner (no toast storm); the next successful save clears it. opts: {quiet} skips the "Saved" flash, {force} skips the conflict check. */
 let saveRun = null, savePending = null, saveFailed = null, saveClosed = false;
+let restoreHeld = null; // {promise, resolve, quiet, force}: saves asked for while a backup restore runs (`restoring`), see restoreSettled
 function save(opts = {}) {
   if (!data || saveClosed) return Promise.resolve({ ok: false, code: "locked", error: "The vault is locked." });
+  if (restoring) { // main is writing the backup over the vault: never write the old notes after it
+    if (!restoreHeld) { let resolve; restoreHeld = { promise: new Promise(r => (resolve = r)), resolve, quiet: true, force: false }; }
+    restoreHeld.quiet = restoreHeld.quiet && !!opts.quiet; restoreHeld.force = restoreHeld.force || !!opts.force;
+    return restoreHeld.promise;
+  }
   if (!saveRun) return (saveRun = runSave(opts));
   if (savePending) { savePending.quiet = savePending.quiet && !!opts.quiet; savePending.force = savePending.force || !!opts.force; return savePending.promise; }
   const p = savePending = { quiet: !!opts.quiet, force: !!opts.force };
   const next = () => { savePending = null; saveRun = null; return save(p); };
   p.promise = saveRun.then(next, next);
   return p.promise;
+}
+// End of a backup restore (trash.js trashRunRestore, after `restoring` is cleared). applied: `data` was replaced by the backup,
+// so the held saves (of the notes from before) are dropped and resolve as not saved; otherwise they run now.
+function restoreSettled(applied) {
+  const h = restoreHeld; restoreHeld = null; if (!h) return;
+  if (applied) h.resolve({ ok: false, code: "restored", error: "A backup was restored over these changes." }); else save(h).then(h.resolve);
 }
 async function runSave({ quiet = false, force = false }) {
   const e = epoch;
@@ -358,7 +370,8 @@ function hideBanner(id) { if (banners.delete(id)) renderBanners(); }
 function renderBanners() {
   const el = $("#banners"); if (!el) return;
   const focused = el.contains(document.activeElement) ? document.activeElement.dataset.bfocus : null;
-  el.innerHTML = [...banners].map(([id, b]) => `<div class="banner ${esc(b.kind)}" role="${b.kind === "error" ? "alert" : "status"}" data-banner="${esc(id)}">${ico(b.kind === "info" ? "info" : "alert")}<span class="banner-text">${esc(b.text)}</span><span class="banner-actions">${(b.actions || []).map((a, i) => `<button type="button" class="banner-btn" data-ba="${i}" data-bfocus="${esc(id)}:${i}">${esc(a.label)}</button>`).join("")}${b.dismissible ? `<button type="button" class="icon-btn banner-x" data-bx data-bfocus="${esc(id)}:x" aria-label="Dismiss" title="Dismiss">${ico("x")}</button>` : ""}</span></div>`).join("");
+  const rank = { error: 0, warn: 1 }; // errors first, then warnings, then info
+  el.innerHTML = [...banners].sort((a, c) => (rank[a[1].kind] ?? 2) - (rank[c[1].kind] ?? 2)).map(([id, b]) => `<div class="banner ${esc(b.kind)}" role="${b.kind === "error" ? "alert" : "status"}" data-banner="${esc(id)}">${ico(b.kind === "info" ? "info" : "alert")}<span class="banner-text">${esc(b.text)}</span><span class="banner-actions">${(b.actions || []).map((a, i) => `<button type="button" class="banner-btn" data-ba="${i}" data-bfocus="${esc(id)}:${i}">${esc(a.label)}</button>`).join("")}${b.dismissible ? `<button type="button" class="icon-btn banner-x" data-bx data-bfocus="${esc(id)}:x" aria-label="Dismiss" title="Dismiss">${ico("x")}</button>` : ""}</span></div>`).join("");
   el.querySelectorAll("[data-banner]").forEach(row => {
     const id = row.dataset.banner, b = banners.get(id);
     row.querySelectorAll("[data-ba]").forEach(btn => btn.onclick = () => b.actions[+btn.dataset.ba].run());
@@ -385,7 +398,8 @@ const pct = p => (p?.total ? Math.min(100, Math.round((p.done / p.total) * 100))
 
 /* ---------- toast / layers ---------- */
 // toast(text, kind, {action: {label, run}, ms}) — a toast with an action (e.g. Undo) stays 8 s, pauses while hovered or focused,
-// and takes clicks; F6 moves focus to the newest action toast and back. Returns {el, dismiss}.
+// and takes clicks; F6 moves focus to the newest action toast and back. Returns {el, dismiss}. While a layer (panel, dialog) is
+// open, an action may re-render what is behind it but never moves focus out of that layer.
 let toastReturn = null; // where F6 / Esc / the action sends focus back to
 function toast(text, kind = "ok", { action, ms } = {}) {
   const t = document.createElement("div"); t.className = "toast " + kind + (action ? " has-action" : "");
@@ -398,11 +412,17 @@ function toast(text, kind = "ok", { action, ms } = {}) {
   const arm = () => { clearTimeout(timer); if (!hover && !focus) timer = setTimeout(dismiss, ms || (action ? 8000 : kind === "error" ? 5000 : 2200)); };
   if (action) {
     const btn = t.querySelector(".toast-action");
-    btn.onclick = () => { dismiss(); action.run(); };
+    btn.onclick = () => {
+      const top = layers.at(-1);
+      dismiss(); // focus goes back where it was (a click remembers that on focusin)
+      const was = document.activeElement;
+      const keep = () => { if (top && layers.at(-1) === top && !top.el.contains(document.activeElement)) ((top.el.contains(was) && was) || layerFocusables(top.el)[0])?.focus({ preventScroll: true }); };
+      const r = action.run(); keep(); if (r?.then) r.then(keep, keep);
+    };
     btn.addEventListener("keydown", e => { if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); back(); } });
     t.addEventListener("pointerenter", () => { hover = true; clearTimeout(timer); });
     t.addEventListener("pointerleave", () => { hover = false; arm(); });
-    t.addEventListener("focusin", () => { focus = true; clearTimeout(timer); });
+    t.addEventListener("focusin", e => { focus = true; clearTimeout(timer); if (!toastReturn && e.relatedTarget && !t.contains(e.relatedTarget)) toastReturn = e.relatedTarget; });
     t.addEventListener("focusout", () => { focus = false; arm(); });
   }
   arm();
@@ -430,11 +450,13 @@ function closeLayer(el) {
   if (l.prev && document.contains(l.prev)) l.prev.focus?.();
 }
 function closeAllLayers() { const all = layers.splice(0); all.forEach(l => { l.onClose?.(); l.el.remove(); }); document.querySelectorAll(".board-menu").forEach(x => x.remove()); }
+const layerFocusables = el => [...el.querySelectorAll("button:not([disabled]),input:not([disabled]),textarea,select,[tabindex]:not([tabindex='-1'])")].filter(x => x.offsetParent !== null);
 function trapTab(e) {
   if (e.key !== "Tab" || !layers.length) return;
-  const els = [...layers.at(-1).el.querySelectorAll("button:not([disabled]),input:not([disabled]),textarea,select,[tabindex]:not([tabindex='-1'])")].filter(x => x.offsetParent !== null);
+  const top = layers.at(-1).el, els = layerFocusables(top);
   if (!els.length) return;
   const first = els[0], last = els.at(-1);
+  if (!top.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; } // focus got lost behind the layer
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
@@ -462,25 +484,27 @@ function askToConfirm({ title, text, message, confirmLabel = "Delete", danger = 
     wrap.querySelector('[data-c="0"]').focus(); // Enter never confirms (a delete, opening a link) by accident
   });
 }
-// showMenu(items, x, y, anchor): items are "-" | {head} | {label, icon, run, danger, disabled, title}. Fixed position, z 10000.
+// showMenu(items, x, y, anchor): items are "-" | {head} | {label, icon, run, danger, disabled, title, pv}. Fixed position, z 10000.
+// pv: the label is a board name or title (blurred in privacy mode). Choosing an item focuses the anchor first, so a dialog the
+// item opens returns focus there when it closes.
 function showMenu(items, x, y, anchor) {
   document.querySelectorAll(".board-menu").forEach(m => m.remove());
   const menu = document.createElement("div"); menu.className = "board-menu"; menu.setAttribute("role", "menu");
-  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head" role="presentation">${esc(it.head)}</div>` : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? "menu-danger" : ""}" ${it.disabled ? `disabled aria-disabled="true"` : ""} ${it.title ? `title="${esc(it.title)}"` : ""}>${it.icon ? ico(it.icon) : ""}${esc(it.label)}</button>`).join("");
+  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head" role="presentation">${esc(it.head)}</div>` : `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? "menu-danger" : ""}" ${it.disabled ? `disabled aria-disabled="true"` : ""} ${it.title ? `title="${esc(it.title)}"` : ""}>${it.icon ? ico(it.icon) : ""}${it.pv ? `<span class="pv">${esc(it.label)}</span>` : esc(it.label)}</button>`).join("");
   document.body.appendChild(menu);
-  const r = menu.getBoundingClientRect();
-  menu.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+  const w = menu.offsetWidth, h = menu.offsetHeight; // layout size (getBoundingClientRect is scaled by the pop animation)
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + "px";
   const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", keys, true); };
   const away = e => { if (!menu.contains(e.target)) close(); };
   const keys = e => {
     if (e.key === "Escape") { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); e.stopPropagation(); close(); anchor?.focus?.(); return; }
-    if (e.key === "Tab") { close(); return; }
+    if (e.key === "Tab") { close(); anchor?.focus?.({ preventScroll: true }); return; } // Tab moves on from the menu button
     const btns = [...menu.querySelectorAll("button:not([disabled])")], i = btns.indexOf(document.activeElement);
     const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: btns.length - 1 }[e.key];
     if (go != null && btns.length) { e.preventDefault(); e.stopPropagation(); btns[(go + btns.length) % btns.length].focus(); }
   };
-  menu.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { close(); items[+b.dataset.i].run(); });
+  menu.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { close(); if (anchor && document.contains(anchor)) anchor.focus?.({ preventScroll: true }); items[+b.dataset.i].run(); });
   document.addEventListener("keydown", keys, true);
   setTimeout(() => document.addEventListener("pointerdown", away, true), 0); // not the click that opened the menu
   menu.querySelector("button:not([disabled])")?.focus();
@@ -616,7 +640,10 @@ function renderCards(animate = true) {
   const content = $("#content"); if (!content || !data) return;
   const q = search.trim();
   if (q && !orgSearchFrom) orgSearchFrom = { boardId };
-  else if (!q && orgSearchFrom) { if (data.boards.some(x => x.id === orgSearchFrom.boardId)) boardId = orgSearchFrom.boardId; orgSearchFrom = null; } // back to the view from before the search
+  else if (!q && orgSearchFrom) { // back to the view from before the search; a card opened meanwhile may have moved boardId and the sidebar
+    if (data.boards.some(x => x.id === orgSearchFrom.boardId)) boardId = orgSearchFrom.boardId;
+    orgSearchFrom = null; renderNav();
+  }
   const b = board();
   $("#crumb").innerHTML = `RedactPad &nbsp;/&nbsp; ${orgCrumb(q)}`;
   $("#clearSearch").classList.toggle("hidden", !q); $("#sk").classList.toggle("hidden", !!q);
@@ -656,7 +683,7 @@ function cardMenu(el, x, y) {
     "-",
     ...(typeof showExport === "function" ? [{ label: "Export as Markdown…", icon: "download", run: () => showExport(c, "md") }, { label: "Export as PDF…", icon: "file", run: () => showExport(c, "pdf") }] : []),
     ...(typeof showShare === "function" ? [{ label: "Share securely…", icon: "send", run: () => showShare(c) }] : []),
-    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: (o.emoji ? o.emoji + " " : "") + o.name, icon: "folder", run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
+    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: (o.emoji ? o.emoji + " " : "") + o.name, icon: "folder", pv: true, run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
     "-", { label: "Delete", icon: "trash", danger: true, run: () => deleteCard(bd, c.id) }
   ], x, y, el);
 }
@@ -767,6 +794,14 @@ function removeBoard(bd) {
    The working copy is the global `editing`; whoever changes it calls ctx.changed(). An onChange listener patches only its own
    slot, only when the shown value differs, and never rebuilds an element that has focus. */
 const focusTile = id => { const t = id && document.querySelector(`.card[data-card="${CSS.escape(id)}"]`); if (t) t.focus({ preventScroll: true }); return !!t; };
+// After a card panel closes: its tile, else (the card isn't shown in this view) where focus already went if it's still there,
+// else the first tile, the active sidebar item or New card. With another layer still open, focus stays in that layer.
+function focusTileAfterClose(id) {
+  if (layers.length) { const top = layers.at(-1).el; if (!top.contains(document.activeElement)) layerFocusables(top)[0]?.focus({ preventScroll: true }); return; }
+  if (focusTile(id)) return;
+  const a = document.activeElement; if (a && a !== document.body && document.contains(a) && !a.closest(".modal")) return; // not in a closing layer
+  (document.querySelector("#cards .card[data-card]") || document.querySelector("#orgScroll .active") || $("#new") || $("#emptynew"))?.focus({ preventScroll: true });
+}
 const SAVE_FIRST = "Save or cancel your changes first";
 function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   const b = board();
@@ -835,7 +870,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
       const dirty = isDirty();
       if (dirty && !await askToConfirm({ title: "Discard changes?", text: "This card has unsaved changes. Close without saving?", confirmLabel: "Discard" })) return;
       if (closed) return;
-      closeLayer(wrap); renderCards(false); focusTile(cardId);
+      closeLayer(wrap); renderCards(false); focusTileAfterClose(cardId);
       if (dirty && histReleaseDraft(ctx)) persist(); // only this panel's own draft: an older one it never restored stays
     }
   });
@@ -903,7 +938,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
     const doSave = async () => {
       const btn = q("#save"); if (!btn || btn.disabled) return;
       btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
-      if (await commit(false)) { if (closed) return; closeLayer(wrap); renderNav(); renderCards(false); focusTile(editing.id); }
+      if (await commit(false)) { if (closed) return; closeLayer(wrap); renderNav(); renderCards(false); focusTileAfterClose(editing.id); }
       else if (!closed) { btn.disabled = false; btn.innerHTML = `${ico("check")} ${isNew ? "Create card" : "Save card"}`; }
     };
     q("#save").onclick = doSave; wrap.doSave = doSave;
@@ -1171,6 +1206,8 @@ function wireFind(wrap, { ta, pb, mirror, files, view }) {
         const tr = ta.getBoundingClientRect(), cp = document.caretPositionFromPoint?.(tr.left + 10, Math.max(pb.getBoundingClientRect().top, tr.top) + 20);
         if (cp?.offsetNode === ta) { const line = ta.value.slice(0, cp.offset).split("\n").length - 1; st.anchor = { line, y: caretY(lineStart(ta.value, line)) }; }
       }
+      // no match and the top of the card (or of the note) is in view: Edit opens at the top, title visible
+      if (cur < 0 && (pb.scrollTop === 0 || (st.anchor?.line === 0 && st.anchor.y >= 0))) st.atTop = true;
       return st;
     },
     // Called once by openCard after the panel is built: restores the scroll position, the carried-over query and the caret.
@@ -1186,6 +1223,7 @@ function wireFind(wrap, { ta, pb, mirror, files, view }) {
           if (f?.y != null) { const y = yOf(rangeAt(cur, true)); if (y != null) pb.scrollTop += y - f.y; }
           if (f || opts.scrollTop == null) reveal("instant");
         } else if (cur >= nb) reveal("instant"); // an attachment name: keep it in view
+        else if (editable && f?.atTop) { pb.scrollTop = 0; ta.setSelectionRange(0, 0); }
         else if (editable && f?.anchor) { // no note match: keep the first visible line, and put the caret there
           const off = lineStart(ta.value, f.anchor.line); pb.scrollTop += caretY(off) - f.anchor.y; ta.setSelectionRange(off, off);
         } else if (editable && pb.scrollTop > 0) {
@@ -1353,7 +1391,7 @@ function showShortcuts() {
     ["Lock vault", `${MOD} L`], ["Panic: lock and minimize", panic || "-"], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`],
     ["Close dialog / panel", "Esc"], ["This list", "?"]];
   const keys = k => k === "-" ? `<span class="sc-off">Not set</span>` : k.split("|").map(g => g.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join("")).join(`<span class="sc-or">/</span>`);
-  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${esc(l)}</span><span>${keys(k)}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Got it</button></div>`, { cls: "shortcuts", dialogCls: "sc-dialog" });
+  const wrap = modal(`<h2>Keyboard shortcuts</h2><p>Right-click a card (or press the menu key) for more actions.</p><div class="sc-list">${rows.map(([l, k]) => `<div class="sc"><span>${esc(l)}</span><span>${keys(k)}</span></div>`).join("")}</div><div class="dialog-actions"><button class="primary" id="ok">Close</button></div>`, { cls: "shortcuts", dialogCls: "sc-dialog" });
   wrap.querySelector(".dialog").scrollTop = 0;
   wrap.querySelector("#ok").onclick = () => closeLayer(wrap);
 }

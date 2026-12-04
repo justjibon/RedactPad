@@ -81,8 +81,8 @@ function orgViewModel(q, b) {
   if (view.type === "tag") {
     const tag = orgTagName(view.tag), list = orgTagCards(view.tag);
     return { list, hl: "", label: true,
-      head: `<div class="head"><div><div class="eyebrow">TAG</div><h1 class="pv">#${esc(tag)}</h1><p>${orgN(list.length, "card")} from all boards</p></div><div class="head-actions"><button class="primary" id="new" title="New card tagged #${esc(tag)} in ${esc(b.name)}">${ico("plus")} New card</button></div></div>`,
-      empty: orgEmpty("hash", `No cards tagged <span class="pv">#${esc(tag)}</span>`, `<button class="secondary" id="orgBack">${ico("left")} Back to <span class="pv">${esc(b.name)}</span></button>`) };
+      head: `<div class="head"><div><div class="eyebrow">TAG</div><h1 class="pv">#${esc(tag)}</h1><p>${list.length ? orgN(list.length, "card") + " from all boards" : "No cards"}</p></div><div class="head-actions"><button class="primary" id="new" title="New card tagged #${esc(tag)} in ${esc(b.name)}">${ico("plus")} New card</button></div></div>`,
+      empty: orgEmpty("hash", `No cards tagged <span class="pv">#${esc(tag)}</span>`, `<button class="secondary" id="orgBack">${ico("left")}<span>Back to <span class="pv">${esc(b.name)}</span></span></button>`) };
   }
   return { list: visibleCards(b).map(c => ({ c, b })), hl: "", label: false,
     head: `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1 class="pv">${b.emoji ? `<span class="org-hemoji">${esc(b.emoji)}</span>` : ""}${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`,
@@ -248,7 +248,11 @@ function dueSoonToast() {
   const n = over + soon; if (!n) return;
   const text = `${n} ${n === 1 ? "card is" : "cards are"} ${over && soon ? "due soon or overdue" : over ? "overdue" : "due soon"}`;
   data.settings.dueToastDay = dayKey(); save({ quiet: true });
-  toast(text, "info", { action: { label: "View", run: () => { setView({ type: "smart", id: "due" }); orgFocusActive(); } } });
+  // View with a panel or dialog open closes it the normal way first (a dirty card asks); the view switches only if it closed
+  toast(text, "info", { action: { label: "View", run: async () => {
+    if (layers.length) { await layers.at(-1).dismiss(); if (layers.length || !data) return; }
+    setView({ type: "smart", id: "due" }); orgFocusActive();
+  } } });
 }
 
 /* ---------- card panel: #info ---------- */

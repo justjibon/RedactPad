@@ -115,6 +115,7 @@ function trashUndo(entry) {
   if (trashShown()) { renderNav(); renderTrashView($("#content")); return true; }
   if (view.type === "board" || !r.card) { view = { type: "board" }; boardId = r.board.id; }
   renderNav(); renderCards(false);
+  if (layers.length) return true; // Undo clicked with a panel or dialog open: re-render behind it, focus stays in it
   if (r.card) focusTile(r.card.id);
   else document.querySelector(`.sidebar [data-board="${CSS.escape(r.board.id)}"]`)?.focus({ preventScroll: true });
   return true;
@@ -220,31 +221,35 @@ async function trashRunRestore(wrap, b, day, e, pw, err) {
   const btn = wrap.querySelector("#trashBkGo"), cancel = wrap.querySelector("#trashBkCancel"), idle = btn.innerHTML;
   btn.disabled = cancel.disabled = true; btn.innerHTML = `<span class="spinner"></span> Restoring…`; err("");
   const stop = watchProgress("restore", p => { if (btn.isConnected && btn.disabled) btn.innerHTML = `<span class="spinner"></span> Restoring… ${pct(p)}%`; });
-  let r;
+  let r, settled = false;
+  // save() holds requests while `restoring`; once `data` is the backup they are dropped (they were of the old notes), else they run
+  const settle = applied => { if (settled) return; settled = true; restoring = false; restoreSettled(applied); };
   wrap.restoring = restoring = true;
-  try { r = await window.atlas.restoreBackup(b.name, pw ?? undefined); } finally { stop(); wrap.restoring = restoring = false; }
-  if (!live(e)) return; // locked meanwhile: the vault on disk is main's business now
-  const shown = wrap.isConnected; // main may have restored already: the result is applied even if the dialog is gone
-  btn.disabled = cancel.disabled = false; btn.innerHTML = idle;
-  if (r?.needsPassword) { // check before ok: the mock answers {ok:true, needsPassword:true}, main {ok:false, needsPassword:true}
-    if (!shown) return; // nothing was restored
-    if (pw != null) { err("That password didn't open this backup."); wrap.querySelector("#trashBkPw")?.select(); return; }
-    trashAskOldPassword(wrap, b, day, e, err); return;
-  }
-  if (!r?.ok || !obj(r.data)) { if (shown) { err(r?.error || "Could not restore this backup."); wrap.querySelector("#trashBkPw")?.select(); } else toast(r?.error || "Could not restore this backup.", "error"); return; }
-  if (shown) closeLayer(wrap);
-  const keep = view;
-  data = normalize(r.data);
-  trashSession = { e: epoch, list: [] };
-  missingAtts = new Set(Array.isArray(r.missing) ? r.missing : []);
-  if (missingAtts.size) { const n = missingAtts.size; showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is missing. It should" : "s are missing. They should"} be in the folder “${storeName || "files"}” next to your vault.` }); }
-  else hideBanner("missing");
-  board(); // boardId stays when that board exists in the backup, else the first board
-  view = keep.type === "tag" || keep.type === "smart" ? keep : { type: "board" };
-  applySettings(); syncLockOptions();
-  renderNav(); renderCards(true);
-  if (trashShown()) renderTrashView($("#content"));
-  toast(`Backup from ${day} restored.`);
+  try {
+    try { r = await window.atlas.restoreBackup(b.name, pw ?? undefined); } finally { stop(); wrap.restoring = false; }
+    if (!live(e)) return; // locked meanwhile: the vault on disk is main's business now
+    const shown = wrap.isConnected; // main may have restored already: the result is applied even if the dialog is gone
+    btn.disabled = cancel.disabled = false; btn.innerHTML = idle;
+    if (r?.needsPassword) { // check before ok: the mock answers {ok:true, needsPassword:true}, main {ok:false, needsPassword:true}
+      if (!shown) return; // nothing was restored
+      if (pw != null) { err("That password didn't open this backup."); wrap.querySelector("#trashBkPw")?.select(); return; }
+      trashAskOldPassword(wrap, b, day, e, err); return;
+    }
+    if (!r?.ok || !obj(r.data)) { if (shown) { err(r?.error || "Could not restore this backup."); wrap.querySelector("#trashBkPw")?.select(); } else toast(r?.error || "Could not restore this backup.", "error"); return; }
+    if (shown) closeLayer(wrap);
+    const keep = view;
+    data = normalize(r.data); settle(true);
+    trashSession = { e: epoch, list: [] };
+    missingAtts = new Set(Array.isArray(r.missing) ? r.missing : []);
+    if (missingAtts.size) { const n = missingAtts.size; showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is missing. It should" : "s are missing. They should"} be in the folder “${storeName || "files"}” next to your vault.` }); }
+    else hideBanner("missing");
+    board(); // boardId stays when that board exists in the backup, else the first board
+    view = keep.type === "tag" || keep.type === "smart" ? keep : { type: "board" };
+    applySettings(); syncLockOptions();
+    renderNav(); renderCards(true);
+    if (trashShown()) renderTrashView($("#content"));
+    toast(`Backup from ${day} restored.`);
+  } finally { settle(false); }
 }
 function trashAskOldPassword(wrap, b, day, e, err) {
   const list = wrap.querySelector(".trash-bks"); if (list) list.hidden = true;

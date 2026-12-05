@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 2.0.0" src="https://img.shields.io/badge/version-2.0.0-6657dc?style=flat-square">
+  <img alt="Version 2.1.0" src="https://img.shields.io/badge/version-2.1.0-6657dc?style=flat-square">
   <img alt="Windows portable" src="https://img.shields.io/badge/Windows-portable-0078d4?style=flat-square&logo=windows&logoColor=white">
   <img alt="AES-256-GCM" src="https://img.shields.io/badge/encryption-AES--256--GCM-2f8a57?style=flat-square">
   <img alt="100% offline" src="https://img.shields.io/badge/network-100%25%20offline-e69f00?style=flat-square">
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="RedactPad main window: the Finance board with color cards, due-date badges, smart lists and tags in the sidebar" width="920">
+  <img src="docs/screenshots/hero.png" alt="RedactPad main window: the Finance board with color cards, due-date badges and smart lists in the sidebar" width="920">
 </p>
 
 ---
@@ -43,11 +43,13 @@ Your vault is **a file plus a folder with the same name**: `MyVault.enc` holds y
 |---|---|
 | 🔐 **One encrypted vault** | Everything is sealed with AES-256-GCM using a key derived from your password with scrypt. Attachments live in the vault's folder, each encrypted with its own key. |
 | 🗂️ **Boards and color cards** | Group notes into boards, give every card a color, pin, duplicate, drag to reorder or move cards between boards. Give a board an emoji and drag boards into the order you like. *Board emoji and reorder new in 2.0* |
+| 🧱 **Board titles** | Split a board into titled groups, such as Facebook and Instagram, each with its own cards. Rename the default "No title" group too. *New in 2.1* |
+| 🔁 **Sections in a card** | Keep several logins or bank cards on one card: add a titled section (Account 1, Account 2…) and give each its own fields. *New in 2.1* |
 | 🧩 **Templates and secret fields** | Start a card as a Login, Bank card, Wi-Fi, ID / passport or License key. Passwords, PINs and card numbers stay masked until you click Show, with a password generator and strength meter. *New in 2.0* |
 | 🔢 **2FA codes** | Save a 2FA secret and the card shows the current one-time code with a countdown ring. Off by default (Settings → General). *New in 2.0* |
 | 📝 **Formatted notes and redaction** | Headings, bold, lists, checklists you can tick, quotes, code and links. Wrap sensitive words in `\|\|…\|\|` (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>R</kbd>) to hide them until clicked. *New in 2.0* |
-| 🏷️ **Tags, smart lists and due dates** | Tag cards and browse them by tag. Smart lists collect Pinned, Recently edited, With attachments, Due soon and Trash. Due dates show badges and a reminder when you unlock. *New in 2.0* |
-| ⚡ **Jump anywhere** | <kbd>Ctrl</kbd> <kbd>K</kbd> jumps to any card, board, tag or smart list. <kbd>Ctrl</kbd> <kbd>F</kbd> searches every board, then finds inside a card. *Quick switcher new in 2.0* |
+| 📅 **Smart lists and due dates** | Smart lists collect Pinned, Recently edited, With attachments, Due soon and Trash. Due dates show badges and a reminder when you unlock. *New in 2.0* |
+| ⚡ **Jump anywhere** | <kbd>Ctrl</kbd> <kbd>K</kbd> jumps to any card, board or smart list. <kbd>Ctrl</kbd> <kbd>F</kbd> searches every board, then finds inside a card. *Quick switcher new in 2.0* |
 | 📎 **Encrypted attachments** | Drop files onto a card or paste screenshots. Up to 25 MB per file, with an image gallery. Stored in their own encrypted files, so saves stay fast. *New store in 2.0* |
 | 🗑️ **Trash, undo and history** | Deleted cards and boards stay in Trash for 30 days, with Undo (<kbd>Ctrl</kbd> <kbd>Z</kbd>). Each card keeps its last 10 versions, and unsaved edits are kept as encrypted drafts. *New in 2.0* |
 | 💾 **Daily backups** | The last 7 days you used RedactPad are kept in the vault's folder, ready to restore from Settings. *New in 2.0* |
@@ -78,7 +80,7 @@ Start RedactPad and choose **Create a new vault** (pick a folder and a strong pa
 
 ### 2. Organize with boards and color cards
 
-Boards live in the sidebar; each has a color or an emoji and an optional description. Drag boards to reorder them, or use **Move up** / **Move down** in a board's menu. Cards show their title, tags, a pin, an attachment count and a due-date badge.
+Boards live in the sidebar; each has a color or an emoji and an optional description. Drag boards to reorder them, or use **Move up** / **Move down** in a board's menu. Cards show their title (centered), a pin, an attachment count and a due-date badge.
 
 **Right-click** a card (or press the menu key) to open, edit, pin, duplicate, export, share, move to another board or delete it. With *Manual order* selected, drag cards to rearrange them.
 
@@ -100,6 +102,12 @@ A new card can be a plain **Note** or start from a template: **Login**, **Bank c
   <img src="docs/screenshots/secret-fields.png" alt="A Login card in view mode: masked password and a live 2FA code with a countdown ring" width="49%">
 </p>
 
+### Board titles and sections <sup>new in 2.1</sup>
+
+- **Board titles:** click **Add title** on a board to make groups such as *Facebook* or *Instagram*. Each title has its own **+** (new card in this title), rename, move up / down and remove buttons. Removing a title keeps its cards. Cards without a title sit under **No title**, which you can rename. Move a card with its right-click menu, or drag it onto a card under another title.
+- **Sections in a card:** at the bottom of a card, **Add section** adds a titled group (a blank one, or pre-filled as Login, Bank card, Wi-Fi, ID or License key). Use it for a second account at the same bank: *Account 1*, *Account 2*, each with its own fields. Fields move only within their own section.
+- **Custom colors:** the rainbow swatch next to the card colors opens a color picker.
+
 ### 4. Formatted notes and redaction <sup>new in 2.0</sup>
 
 Write in plain text and RedactPad shows it formatted when you view the card: `#` headings, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `code` ``, `-` lists, `>` quotes, `---` rules, links, and **checklists** (`- [ ]` and `- [x]`) you can tick without opening the editor. The editor's toolbar adds the markup for you. To see the plain text, choose **Show source** in the card's ⋯ menu.
@@ -110,29 +118,27 @@ To hide something even on screen, select it and press <kbd>Ctrl</kbd> <kbd>Shift
   <img src="docs/screenshots/formatted-note.png" alt="A travel itinerary with headings, a link, a checklist with two ticked items, and redacted booking numbers shown as bars" width="920">
 </p>
 
-### 5. Tags, smart lists and due dates <sup>new in 2.0</sup>
-
-Add tags to a card (press <kbd>Enter</kbd> or a comma after each one). The sidebar lists your most used tags; click one to see its cards, or type `#tag` in the search box.
+### 5. Smart lists and due dates <sup>new in 2.0</sup>
 
 **Smart lists** collect cards from every board: **Pinned**, **Recently edited** (last 7 days), **With attachments**, **Due soon** and **Trash**.
 
-Give a card a **due date** for renewals, expiry dates and bills. Cards show *Due in 3 days*, *Due today* or *Overdue*, and when you unlock, a reminder tells you how many cards are due soon (at most once a day). Choose how far ahead counts as "soon" in Settings → General (7 to 60 days).
+Add a **due date** from **Add field → Due date** for renewals, expiry dates and bills. Cards show *Due in 3 days*, *Due today* or *Overdue*, and when you unlock, a reminder tells you how many cards are due soon (at most once a day). Choose how far ahead counts as "soon" in Settings → General (7 to 60 days).
 
 <p align="center">
-  <img src="docs/screenshots/smart-lists.png" alt="The Due soon smart list with an overdue card and three cards due within 12 days; the sidebar shows smart lists and tags" width="920">
+  <img src="docs/screenshots/smart-lists.png" alt="The Due soon smart list with an overdue card and three cards due within 12 days; the sidebar shows smart lists" width="920">
 </p>
 
 ### 6. Jump anywhere with Ctrl+K <sup>new in 2.0</sup>
 
-Press <kbd>Ctrl</kbd> <kbd>K</kbd> and type a few letters to jump to a card, board, tag or smart list. With nothing typed, it shows your recent cards.
+Press <kbd>Ctrl</kbd> <kbd>K</kbd> and type a few letters to jump to a card, board or smart list. With nothing typed, it shows your recent cards.
 
 <p align="center">
-  <img src="docs/screenshots/quick-switcher.png" alt="The quick switcher: typing 'tr' lists the Trash smart list, the Travel board, travel tags and matching cards" width="920">
+  <img src="docs/screenshots/quick-switcher.png" alt="The quick switcher: typing 'tr' lists the Trash smart list, the Travel board and matching cards" width="920">
 </p>
 
 ### 7. Search all boards
 
-Press <kbd>Ctrl</kbd> <kbd>F</kbd> and type. Results come from every board: card titles, notes, tags, field values (never secret ones) and board names. Matching words are highlighted in the card titles, and each result shows which board it belongs to.
+Press <kbd>Ctrl</kbd> <kbd>F</kbd> and type. Results come from every board: card titles, notes, field values (never secret ones) and board names. Matching words are highlighted in the card titles, and each result shows which board it belongs to.
 
 <p align="center">
   <img src="docs/screenshots/search.png" alt="Search results across all boards" width="920">
@@ -205,7 +211,7 @@ To bring notes in, use Settings → Vault → **Import**: passwords from a CSV f
 
 ### 14. Privacy mode and locking
 
-Click the eye icon in the top bar or press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>H</kbd> to blur card titles, tags and lists. Point at a card to read it. Handy when someone is looking over your shoulder or you're sharing your screen.
+Click the eye icon in the top bar or press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>H</kbd> to blur card titles and lists. Point at a card to read it. Handy when someone is looking over your shoulder or you're sharing your screen.
 
 RedactPad also locks:
 
@@ -215,7 +221,7 @@ RedactPad also locks:
 - instantly with the **panic hotkey**, which locks and minimizes even when RedactPad is in the background. Choose <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F12</kbd> or <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F9</kbd> in Settings → Locking.
 
 <p align="center">
-  <img src="docs/screenshots/privacy.png" alt="Privacy mode: card titles, tags and board names blurred except the card under the mouse" width="920">
+  <img src="docs/screenshots/privacy.png" alt="Privacy mode: card titles and board names blurred except the card under the mouse" width="920">
 </p>
 
 ### 15. Settings
@@ -249,7 +255,7 @@ Press <kbd>?</kbd> in the app to see this list.
 | Action | Shortcut |
 |---|---|
 | New card | <kbd>Ctrl</kbd> <kbd>N</kbd> |
-| Jump to a card, board or tag | <kbd>Ctrl</kbd> <kbd>K</kbd> |
+| Jump to a card or board | <kbd>Ctrl</kbd> <kbd>K</kbd> |
 | Search all boards / find in an open card | <kbd>Ctrl</kbd> <kbd>F</kbd> |
 | Next / previous match | <kbd>Enter</kbd> / <kbd>Shift</kbd> <kbd>Enter</kbd> |
 | Save card (in editor) | <kbd>Ctrl</kbd> <kbd>S</kbd> |
@@ -302,7 +308,7 @@ npm test
 npm run dist:win
 ```
 
-`npm start` runs the app in development mode. `npm test` runs the vault, main-process and bridge tests. `npm run dist:win` builds the portable app into `dist/` (`RedactPad-Portable-2.0.0.exe`).
+`npm start` runs the app in development mode. `npm test` runs the vault, main-process and bridge tests. `npm run dist:win` builds the portable app into `dist/` (`RedactPad-Portable-2.1.0.exe`).
 
 <details>
 <summary>Project layout</summary>
@@ -317,7 +323,7 @@ src/
   style.css      light and dark themes
   index.html     page shell with the Content-Security-Policy
   features/      one .js and one .css file per 2.0 feature area:
-                   organize  tags, smart lists, due dates, Ctrl+K, board emoji and order
+                   organize  smart lists, due dates, Ctrl+K, board emoji and order
                    trash     Trash, undo and daily backup restore
                    import    CSV, text and shared-card import; Vaults on this drive
                    fields    templates, secret fields, 2FA codes, password health
@@ -416,6 +422,16 @@ It's convenient, but it means one vault holds both factors: anyone with your vau
 ---
 
 ## Changelog
+
+### 2.1.0
+
+- **Board titles:** split a board into titled groups (for example Facebook and Instagram), each with its own cards; the default "No title" group can be renamed.
+- **Sections in a card:** several logins, bank cards or other groups of fields in one card, each under its own title; edit mode now also shows the card-type chips.
+- **Custom card colors:** pick any color with the new color picker swatch.
+- **Card titles** are centered in the tile; the board name (in search results) sits at the bottom.
+- **Due date** is optional and added from **Add field → Due date**; cards that already have one still show it.
+- **Welcome screen:** "Create a new vault" leads on first run; once a vault has been opened on this computer, "I already have an encrypted vault" leads.
+- **Removed:** tags (the editor, sidebar list, tile chips, `#tag` search and export line). Existing tags stay in the vault data but are no longer shown.
 
 ### 2.0.0
 

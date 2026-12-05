@@ -75,3 +75,12 @@
 .fld-issue .badge:not(.soon):not(.overdue){background:var(--surface);box-shadow:inset 0 0 0 1px var(--border-strong)}
 .fld-empty{margin:8px 0 0;padding:18px;border-radius:12px;background:var(--surface-2);color:var(--muted);text-align:center}
 .fld-ok{color:var(--ok);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600}
+
+/* sections inside a card (Account 1, Account 2 …) */
+.fld-sec{margin-top:18px;padding-top:14px;border-top:2px solid var(--border-strong)}
+.fld-sechead{grid-template-columns:minmax(0,1fr) auto;background:var(--accent-soft);margin-bottom:8px}
+.fld-sechead .fld-label{font-size:15px;color:var(--text)}
+.fld-addsec{margin-top:16px}
+.fld-vsec{margin:0;padding:12px 14px 6px;background:var(--accent-soft);border-top:1px solid var(--border)}
+.fld-vsec:first-child{border-top:0}
+.fld-vsec dt{font-size:12.5px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:var(--accent-text)}

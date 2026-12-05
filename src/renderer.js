@@ -37,7 +37,7 @@ const TEMPLATES = {
 // Fresh, empty fields for template t (new ids, changed 0); 2FA fields only when TOTP is on.
 const templateFields = (t, { totp = false } = {}) => (Object.hasOwn(TEMPLATES, t || "") ? TEMPLATES[t].fields : [])
   .filter(f => totp || !f.needsTotp).map(f => ({ id: uid(), key: f.key, label: f.label, value: "", type: f.type, changed: 0 }));
-const FIELD_TYPES = ["text", "secret", "password", "url", "email", "date", "month", "number", "totp"];
+const FIELD_TYPES = ["text", "secret", "password", "url", "email", "date", "month", "number", "totp", "section"]; // "section" = a title row that groups the fields after it (e.g. Account 2)
 const isSecretField = f => f.type === "secret" || f.type === "password" || f.type === "totp"; // never searched, shown or exported by default
 const MAX_ATTACH = 25 * 1048576;
 
@@ -57,8 +57,8 @@ function runLockCallbacks() { const all = [...lockCallbacks]; lockCallbacks.clea
 const uid = () => crypto.randomUUID();
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const clone = o => JSON.parse(JSON.stringify(o));
-const blank = () => ({ id: uid(), title: "", body: "", color: "#6652b5", pinned: false, attachments: [], created: Date.now(), updated: Date.now(), template: "", fields: [], tags: [], due: "", history: [] });
-const newBoard = (name, extra = {}) => ({ id: uid(), name, description: "", color: "#6652b5", emoji: "", cards: [], ...extra });
+const blank = () => ({ id: uid(), title: "", body: "", color: "#6652b5", pinned: false, attachments: [], created: Date.now(), updated: Date.now(), template: "", fields: [], tags: [], due: "", history: [], section: "" });
+const newBoard = (name, extra = {}) => ({ id: uid(), name, description: "", color: "#6652b5", emoji: "", cards: [], sections: [], ...extra });
 const starter = () => [newBoard("Finance", { color: "#d7a15f" }), newBoard("Social", { color: "#7fa5d9" })];
 const hhmm = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 // fmtDate: a calendar date ("Mar 12, 2027") from "YYYY-MM-DD" (local day), a Date or ms. fmtDateTime adds the time.
@@ -167,7 +167,7 @@ function normTags(list) { // max 20 per card, unique case-insensitively (first s
   }
   return out;
 }
-const normFields = (list, changed) => (Array.isArray(list) ? list : []).filter(obj).slice(0, 64).map(f => ({
+const normFields = (list, changed) => (Array.isArray(list) ? list : []).filter(obj).slice(0, 200).map(f => ({
   ...f, id: str(f.id, 64) || uid(), key: typeof f.key === "string" && /^[a-z]{1,20}$/.test(f.key) ? f.key : "",
   label: str(f.label, 64), value: str(f.value, 10000), type: FIELD_TYPES.includes(f.type) ? f.type : "text", changed: num(f.changed, changed)
 }));
@@ -186,12 +186,14 @@ function normContent(c, updated) { // the editable part of a card (also used for
 function normCard(c) {
   const updated = num(c.updated, Date.now());
   return {
-    ...c, ...normContent(c, updated), id: str(c.id, 64) || uid(), pinned: !!c.pinned, created: num(c.created, updated), updated,
+    ...c, ...normContent(c, updated), id: str(c.id, 64) || uid(), section: str(c.section, 64), pinned: !!c.pinned, created: num(c.created, updated), updated,
     history: (Array.isArray(c.history) ? c.history : []).filter(obj).slice(0, 10).map(v => ({ at: num(v.at, 0), ...normContent(v, num(v.at, 0)) }))
   };
 }
+const normSections = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).filter(obj).slice(0, 100)
+  .map(s => ({ ...s, id: str(s.id, 64) || uid(), title: str(s.title, 80).trim() || "Untitled" })).filter(s => !seen.has(s.id) && seen.add(s.id)); };
 const normBoard = b => ({
-  ...b, id: str(b.id, 64) || uid(), name: str(b.name, 200) || "Untitled board", description: str(b.description, 2000),
+  ...b, sections: normSections(b.sections), id: str(b.id, 64) || uid(), name: str(b.name, 200) || "Untitled board", description: str(b.description, 2000),
   color: HEX.test(b.color) ? b.color : "#6652b5", emoji: typeof b.emoji === "string" && b.emoji.trim().length <= 16 ? b.emoji.trim() : "",
   cards: (Array.isArray(b.cards) ? b.cards : []).filter(obj).map(normCard)
 });
@@ -245,17 +247,7 @@ function board() {
 
 /* ---------- shared card helpers (used by several features) ---------- */
 // The text that search, smart lists and the quick switcher look at. Values of secret fields are never included.
-const cardText = (c, bd) => [c.title, c.body, bd?.name || "", ...c.tags.map(t => "#" + t), ...c.fields.flatMap(f => isSecretField(f) ? [f.label] : [f.label, f.value])].join("\n");
-const sameTag = (a, b) => a.toLowerCase() === b.toLowerCase();
-function allTags() { // [{tag, count}] across all live cards, grouped case-insensitively, shown in the most-used spelling, A→Z
-  const m = new Map();
-  for (const b of data.boards) for (const c of b.cards) for (const t of c.tags) {
-    const k = t.toLowerCase(), e = m.get(k) || m.set(k, { count: 0, spellings: new Map() }).get(k);
-    e.count++; e.spellings.set(t, (e.spellings.get(t) || 0) + 1);
-  }
-  return [...m.values()].map(e => ({ tag: [...e.spellings].reduce((best, x) => (x[1] > best[1] ? x : best))[0], count: e.count }))
-    .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" }));
-}
+const cardText = (c, bd) => [c.title, c.body, bd?.name || "", ...c.fields.flatMap(f => isSecretField(f) ? [f.label] : [f.label, f.value])].join("\n");
 function dueInfo(due) { // null, or {date, days (negative = overdue), overdue, soon}
   if (!validDue(due)) return null;
   const [y, m, d] = due.split("-").map(Number), date = new Date(y, m - 1, d), today = new Date(); today.setHours(0, 0, 0, 0);
@@ -585,8 +577,6 @@ function renderShell() {
       <button class="addboard" id="addboard">${ico("plus")} Add a board</button>
       <div class="label org-sec" id="orgSmartLabel">SMART LISTS</div>
       <nav id="orgSmart" aria-labelledby="orgSmartLabel"></nav>
-      <div class="label org-sec" id="orgTagsLabel">TAGS</div>
-      <nav id="orgTags" aria-labelledby="orgTagsLabel"></nav>
     </div>
     <div class="side-foot">
       <div class="status"><b>${ico("shield")} Encrypted vault</b>Offline · <span class="savedat" id="savedat">${lastSaved ? "Saved " + hhmm(lastSaved) : "Up to date"}</span></div>
@@ -623,7 +613,6 @@ function renderNav() {
   const b = board(), onBoard = view.type === "board";
   nav.innerHTML = data.boards.map(x => { const on = onBoard && x.id === b.id; return `<div class="board-row org-brow" data-row="${esc(x.id)}"><button class="board ${on ? "active" : ""}" data-board="${esc(x.id)}" draggable="true" ${on ? `aria-current="page"` : ""}>${x.emoji ? `<span class="org-emoji" aria-hidden="true">${esc(x.emoji)}</span>` : `<i class="dot" style="background:${esc(x.color)}"></i>`}<span class="boardname pv">${esc(x.name)}</span><small>${x.cards.length}</small></button><button class="board-edit" data-board-menu="${esc(x.id)}" title="Board options" aria-label="Options for ${esc(x.name)}" aria-haspopup="menu">${ico("dots")}</button></div>`; }).join("");
   $("#orgSmart").innerHTML = orgSmartNavHTML();
-  $("#orgTags").innerHTML = orgTagNavHTML();
   nav.querySelectorAll("[data-board]").forEach(el => el.onclick = () => { if (view.type === "board" && boardId === el.dataset.board && !search) return; setView({ type: "board", id: el.dataset.board }); });
   nav.querySelectorAll("[data-board-menu]").forEach(el => el.onclick = e => {
     e.stopPropagation(); const bd = data.boards.find(x => x.id === el.dataset.boardMenu); const r = el.getBoundingClientRect();
@@ -631,8 +620,6 @@ function renderNav() {
   });
   orgWireBoardDrag(nav);
   document.querySelectorAll("#orgSmart [data-smart]").forEach(el => el.onclick = () => { if (view.type === "smart" && view.id === el.dataset.smart && !search) return; setView({ type: "smart", id: el.dataset.smart }); });
-  document.querySelectorAll("#orgTags [data-tag]").forEach(el => el.onclick = () => setView({ type: "tag", tag: el.dataset.tag }));
-  const more = $("#orgTagMore"); if (more) more.onclick = () => { orgTagsOpen = !orgTagsOpen; renderNav(); $("#orgTagMore")?.focus(); };
   document.querySelector("#orgScroll .active")?.scrollIntoView({ block: "nearest" });
 }
 // The main area: search results (always global), a board, a smart list (Trash is drawn by renderTrashView) or a tag view.
@@ -651,8 +638,11 @@ function renderCards(animate = true) {
   if (!q && view.type === "smart" && view.id === "trash") { renderTrashView(content); return; }
   const v = orgViewModel(q, b);
   const manual = !q && view.type === "board" && S().sort === "manual";
-  const cardsHtml = v.list.map((x, i) => orgTileHTML(x, i, { q: v.hl, label: v.label, manual, animate })).join("");
-  content.innerHTML = `<div class="${animate ? "view" : ""}">${v.head}<div class="cards ${manual ? "manual" : ""}" id="cards">${cardsHtml}</div>${v.list.length ? "" : v.empty}</div>`;
+  const sectioned = !q && view.type === "board" && typeof secList === "function" && secList(b).length > 0; // board titles (features/sections.js)
+  const tileOpts = { q: v.hl, label: v.label, manual, animate };
+  const cardsHtml = sectioned ? secBoardHTML(b, v.list, tileOpts) : v.list.map((x, i) => orgTileHTML(x, i, tileOpts)).join("");
+  content.innerHTML = `<div class="${animate ? "view" : ""}">${v.head}<div class="${sectioned ? "bsecs" : "cards " + (manual ? "manual" : "")}" id="cards">${cardsHtml}</div>${v.list.length || sectioned ? "" : v.empty}</div>`;
+  if (typeof secWire === "function") secWire(content, b);
   const sort = $("#sort"); if (sort) { sort.value = S().sort; sort.onchange = () => { data.settings.sort = sort.value; persist(); renderCards(true); }; }
   const nb = $("#new"); if (nb) nb.onclick = () => openCard(null);
   const en = $("#emptynew"); if (en) en.onclick = () => openCard(null);
@@ -683,7 +673,8 @@ function cardMenu(el, x, y) {
     "-",
     ...(typeof showExport === "function" ? [{ label: "Export as Markdown…", icon: "download", run: () => showExport(c, "md") }, { label: "Export as PDF…", icon: "file", run: () => showExport(c, "pdf") }] : []),
     ...(typeof showShare === "function" ? [{ label: "Share securely…", icon: "send", run: () => showShare(c) }] : []),
-    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: (o.emoji ? o.emoji + " " : "") + o.name, icon: "folder", pv: true, run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
+    ...(typeof secMenuItems === "function" ? secMenuItems(bd, c) : []),
+    ...(others.length ? ["-", { head: "MOVE TO" }, ...others.map(o => ({ label: (o.emoji ? o.emoji + " " : "") + o.name, icon: "folder", pv: true, run: () => { bd.cards = bd.cards.filter(k => k.id !== c.id); c.section = ""; o.cards.unshift(c); persist("Moved to " + o.name); renderNav(); renderCards(false); } }))] : []),
     "-", { label: "Delete", icon: "trash", danger: true, run: () => deleteCard(bd, c.id) }
   ], x, y, el);
 }
@@ -723,6 +714,7 @@ function wireDrag(el) {
     el.classList.remove("drop-before", "drop-after");
     const b = board(), from = b.cards.findIndex(c => c.id === dragId); if (from < 0) return;
     const [moved] = b.cards.splice(from, 1);
+    const tgt = b.cards.find(c => c.id === el.dataset.card); if (tgt) moved.section = tgt.section || ""; // dropping on a card in another title moves it there
     let to = b.cards.findIndex(c => c.id === el.dataset.card); if (!before) to++;
     b.cards.splice(to, 0, moved); persist(); renderCards(false);
   };
@@ -809,14 +801,16 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   if (cardId && !found) return;
   const isNew = !cardId;
   editing = found ? clone(found) : blank();
-  if (isNew && view.type === "tag") editing.tags = normTags([view.tag]); // O1: a new card in a tag view starts with that tag
+  if (isNew && opts.section && (b.sections || []).some(s => s.id === opts.section)) editing.section = opts.section; // "+ card" under a board title
   const draftKey = opts.draft?.key || (cardId || "new:" + editing.id);
   const snapshot = () => JSON.stringify([editing.title, editing.body, editing.color, editing.pinned, editing.template, editing.fields.map(f => [f.key, f.label, f.value, f.type]), editing.tags, editing.due, editing.attachments.map(a => a.id || a.name + attSize(a))]);
   const original = snapshot();
   if (opts.draft) Object.assign(editing, clone(opts.draft.card)); // F7: reopened from a recovered draft, so it starts out dirty
   const isDirty = () => !viewOnly && snapshot() !== original;
   const wrap = document.createElement("div"); wrap.className = "modal" + (noAnim ? " no-anim" : "");
-  const swatches = COLORS.map(([n, c]) => `<button class="swatch ${editing.color?.toUpperCase() === c.toUpperCase() ? "selected" : ""}" title="${n}" aria-label="${n}" data-color="${c}" style="background:${c}"></button>`).join("");
+  const swatches = COLORS.map(([n, c]) => `<button class="swatch ${editing.color?.toUpperCase() === c.toUpperCase() ? "selected" : ""}" title="${n}" aria-label="${n}" data-color="${c}" style="background:${c}"></button>`).join("")
+    + (() => { const cur = String(editing.color || "").toUpperCase(), preset = COLORS.some(([, c]) => c.toUpperCase() === cur), hex = /^#[0-9a-f]{6}$/i.test(editing.color) ? editing.color : "#6652b5";
+      return `<label class="swatch custom ${preset ? "" : "selected"}" title="Custom color" style="${preset ? "" : "background:" + esc(editing.color)}"><input type="color" id="customColor" value="${esc(hex)}" aria-label="Custom color"></label>`; })();
   wrap.innerHTML = `<section class="panel ${viewOnly ? "viewonly" : ""}" role="dialog" aria-modal="true" aria-label="Card">
     <header class="paneltop"><small><span class="dirty hidden" id="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span><i class="cardcolor" id="cdot" style="background:${esc(editing.color)}"></i><span class="panellabel pv">${esc(b.name.toUpperCase())}</span><span class="panelkind">·　CARD</span></small>
       <div class="cardfind" id="cfwrap" role="search">${ico("search")}<input id="cfind" placeholder="Find in card…" aria-label="Find in this card" autocomplete="off" spellcheck="false"><kbd class="cf-key">${MOD} F</kbd><span class="cf-count" id="cfcount" aria-live="polite"></span><button class="icon-btn" id="cfprev" title="Previous match (Shift+Enter)" aria-label="Previous match">${ico("up")}</button><button class="icon-btn" id="cfnext" title="Next match (Enter)" aria-label="Next match">${ico("down")}</button><button class="icon-btn" id="cfclear" title="Clear (Esc)" aria-label="Clear search">${ico("x")}</button></div>
@@ -933,7 +927,15 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   };
   if (viewOnly) q("#edit").onclick = () => reopenEdit();
   else {
-    wrap.querySelectorAll("[data-color]").forEach(el => el.onclick = () => { editing.color = el.dataset.color; q("#cdot").style.background = editing.color; wrap.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("selected", x === el)); ctx.changed(); });
+    const cdot = q("#cdot"), cInput = q("#customColor"), customSw = cInput?.parentElement;
+    wrap.syncColor = () => { // marks the matching preset swatch, or the custom one
+      const cur = String(editing.color || "").toUpperCase(); let preset = false;
+      wrap.querySelectorAll("[data-color]").forEach(x => { const on = x.dataset.color.toUpperCase() === cur; preset = preset || on; x.classList.toggle("selected", on); });
+      if (cdot) cdot.style.background = editing.color;
+      if (customSw) { customSw.classList.toggle("selected", !preset); customSw.style.background = preset ? "" : editing.color; if (!preset && /^#[0-9a-f]{6}$/i.test(editing.color)) cInput.value = editing.color; }
+    };
+    wrap.querySelectorAll("[data-color]").forEach(el => el.onclick = () => { editing.color = el.dataset.color; wrap.syncColor(); ctx.changed(); });
+    if (cInput) cInput.oninput = () => { editing.color = cInput.value; wrap.syncColor(); ctx.changed(); };
     q("#attach").onclick = pickFiles;
     const doSave = async () => {
       const btn = q("#save"); if (!btn || btn.disabled) return;
@@ -1020,7 +1022,7 @@ function openCard(cardId, viewOnly = false, noAnim = false, opts = {}) {
   const hook = (fn, ...a) => { try { return fn(ctx, ...a); } catch (e) { console.error(e); return null; } };
   let findView = null;
   if (viewOnly) { hook(wireCardInfo); hook(wireFields); findView = hook(wireNoteView); }
-  else { if (isNew) hook(wireTemplates); hook(wireCardInfo); hook(wireFields); hook(wireNoteTools); }
+  else { hook(wireTemplates); hook(wireCardInfo); hook(wireFields); hook(wireNoteTools); }
   const finder = wireFind(wrap, { ta, pb, mirror: q("#mirror"), files: q("#files"), view: findView });
   ctx.finder = finder;
   wrap.find = finder.focus; wrap.findStep = finder.step;
@@ -1283,7 +1285,7 @@ function showSettings() {
       row("lockOnSleep", MAC ? "Lock when the screen locks or the Mac sleeps" : "Lock when Windows locks or the PC sleeps", "Unsaved edits are kept as an encrypted draft.", sw("lockOnSleep")),
       row("panicKey", "Panic hotkey", "Locks and minimizes instantly, even when RedactPad is in the background.", seg("panicKey", PANIC_KEYS.map(k => [k, k ? keyLabel(k) : "Off"])), `<small class="set-warn" id="panicwarn" role="status">${esc(panicWarning)}</small>`)]],
     privacy: ["Privacy", "eyeOff", [
-      row("privacy", "Privacy mode", `Blur card titles, tags and lists until you point at them (${MOD}+Shift+H).`, sw("privacy")),
+      row("privacy", "Privacy mode", `Blur card titles and lists until you point at them (${MOD}+Shift+H).`, sw("privacy")),
       row("blurOnBlur", "Blur when window loses focus", "Hides the screen when you switch to another app.", sw("blurOnBlur")),
       row("protect", "Block screen capture", "Screenshots and screen sharing show a blank window.", sw("protect")),
       row("clipClear", "Clear copied text after", "Passwords and codes are always cleared after 30 seconds at most. Windows clipboard history (Win+V) keeps its own copy.", seg("clipClear", [[0, "Never"], [10, "10s"], [20, "20s"], [60, "60s"]]))]],
@@ -1386,7 +1388,7 @@ function showAbout() {
 }
 function showShortcuts() {
   const panic = S().panicKey ? keyLabel(S().panicKey).replace(/\+/g, " ") : "";
-  const rows = [["New card", `${MOD} N`], ["Jump to a card, board or tag", `${MOD} K`], ["Search all boards / find in an open card", `${MOD} F`], ["Next / previous match", "Enter|Shift Enter|F3|Shift F3"],
+  const rows = [["New card", `${MOD} N`], ["Jump to a card or board", `${MOD} K`], ["Search all boards / find in an open card", `${MOD} F`], ["Next / previous match", "Enter|Shift Enter|F3|Shift F3"],
     ["Save card (in editor)", `${MOD} S`], ["Redact selected text (in editor)", `${MOD} Shift R`], ["Undo the last delete", `${MOD} Z`], ["Focus the newest notification", "F6"],
     ["Lock vault", `${MOD} L`], ["Panic: lock and minimize", panic || "-"], ["Settings", `${MOD} ,`], ["Toggle privacy mode", `${MOD} Shift H`],
     ["Close dialog / panel", "Esc"], ["This list", "?"]];
@@ -1434,7 +1436,11 @@ const openError = r => r?.code === "locked" ? lockedMessage() : ((r?.code === "s
 function gate(message, isInfo = false) {
   document.body.classList.remove("privacy", "away", "locking");
   document.documentElement.dataset.theme = darkMQ.matches ? "dark" : "light";
-  $("#app").innerHTML = `<div class="gate"><div class="gatebox" id="gatebox"><div class="gate-mark"><img src="../assets/redactpad-icon.png" alt=""><div class="wordmark">Redact<span>Pad</span></div><p class="tagline">Encrypted notes. Offline by design.</p></div><div class="gate-step" id="step"><button class="primary" id="chooseExisting">${ico("lock")} I already have an encrypted vault</button><button class="secondary" id="chooseNew">${ico("plus")} Create a new vault</button><div class="gate-portable" id="portable"></div><p class="hint">Choose the option that matches your situation. RedactPad runs offline and keeps the encrypted vault in the folder you select.</p></div><div id="gateerror" class="${isInfo ? "info" : ""}" role="status">${esc(message || "")}</div><div class="gate-note">Made by <button class="linkbtn" id="gateAbout">Nazrul Islam Jibon</button> · <button class="linkbtn" id="gateSite">justjibon.com</button></div></div></div>`;
+  // First run: "Create a new vault" leads. Once a vault has been opened on this computer, "I already have…" leads.
+  let used = false; try { used = localStorage.getItem("rp.hasVault") === "1"; } catch { /* no storage: first-run order */ }
+  const newBtn = `<button class="${used ? "secondary" : "primary"}" id="chooseNew">${ico("plus")} Create a new vault</button>`;
+  const openBtn = `<button class="${used ? "primary" : "secondary"}" id="chooseExisting">${ico("lock")} I already have an encrypted vault</button>`;
+  $("#app").innerHTML = `<div class="gate"><div class="gatebox" id="gatebox"><div class="gate-mark"><img src="../assets/redactpad-icon.png" alt=""><div class="wordmark">Redact<span>Pad</span></div><p class="tagline">Encrypted notes. Offline by design.</p></div><div class="gate-step" id="step">${used ? openBtn + newBtn : newBtn + openBtn}<div class="gate-portable" id="portable"></div><p class="hint">Choose the option that matches your situation. RedactPad runs offline and keeps the encrypted vault in the folder you select.</p></div><div id="gateerror" class="${isInfo ? "info" : ""}" role="status">${esc(message || "")}</div><div class="gate-note">Made by <button class="linkbtn" id="gateAbout">Nazrul Islam Jibon</button> · <button class="linkbtn" id="gateSite">justjibon.com</button></div></div></div>`;
   const err = (t, shake) => { const e = $("#gateerror"); e.className = ""; e.textContent = t; if (shake) { const b = $("#gatebox"); b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake"); } };
   const pwField = (id, ph) => `<div class="field-pw"><input type="password" id="${id}" placeholder="${ph}" aria-label="${ph}" autocomplete="off"><span class="pw-tools"><button type="button" class="icon-btn" data-reveal="${id}" aria-label="Show password" title="Show password">${ico("eye")}</button></span></div>`;
   async function chooseVault(wantExisting, picked) {
@@ -1506,6 +1512,7 @@ function gate(message, isInfo = false) {
     storeName = r.storeName || ""; missingAtts = new Set(Array.isArray(r.missing) ? r.missing : []);
     boardId = data.boards[0].id; view = { type: "board" }; search = ""; lastActive = Date.now(); lastSaved = null;
     const e = epoch, box = $("#gatebox"); box.classList.add("leaving");
+    try { localStorage.setItem("rp.hasVault", "1"); } catch { /* ignore */ }
     setTimeout(() => { if (!live(e)) return; applySettings(); renderShell(); afterUnlock(r, !!fresh, upgradeInfo); }, 280);
   }
   $("#gateSite").onclick = () => window.atlas.openSite();

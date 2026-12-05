@@ -82,7 +82,7 @@ function impReadLogins(header, rows, now = Date.now()) {
   for (const r of rows) {
     const type = get(r, "type").toLowerCase(), title = get(r, "title"), body = get(r, "notes");
     if (col.type >= 0 && type && type !== "login" && type !== "note") { unsupported++; continue; } // Bitwarden cards, identities…
-    const folder = get(r, "folder"), tags = normTags([folder.replace(/[\\/]+/g, "-")]);
+    const folder = get(r, "folder"), tags = [];
     if (type === "note") { if (title || body) items.push({ template: "", title: title || "Imported note", body, values: {}, tags, changed: now }); continue; }
     const values = { username: get(r, "username"), password: get(r, "password"), url: get(r, "url"), totp: get(r, "totp") };
     if (!title && !body && !Object.values(values).some(Boolean)) continue; // an empty row

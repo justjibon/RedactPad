@@ -1015,7 +1015,7 @@ function wipe(state) {
 /* ---------- share files (3.9) ---------- */
 const HEX_COLOR = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const TEMPLATES = ["login", "card", "wifi", "id", "license"];
-const FIELD_TYPES = ["text", "secret", "password", "url", "email", "date", "month", "number", "totp"];
+const FIELD_TYPES = ["text", "secret", "password", "url", "email", "date", "month", "number", "totp", "section"];
 const sstr = (v, max) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").slice(0, max);
 function validDue(s) {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
@@ -1038,7 +1038,7 @@ function shareCard(c) { // known keys only, normalize's types and limits; attach
   return {
     title: sstr(c.title, 10000), body: sstr(c.body, 5000000), color: HEX_COLOR.test(c.color) ? c.color : "#6652b5",
     template: TEMPLATES.includes(c.template) ? c.template : "",
-    fields: (Array.isArray(c.fields) ? c.fields : []).filter(isObj).slice(0, 64).map(f => ({
+    fields: (Array.isArray(c.fields) ? c.fields : []).filter(isObj).slice(0, 200).map(f => ({
       key: typeof f.key === "string" && /^[a-z]{1,20}$/.test(f.key) ? f.key : "", label: sstr(f.label, 64), value: sstr(f.value, 10000),
       type: FIELD_TYPES.includes(f.type) ? f.type : "text" })),
     tags: shareTags(c.tags), due: validDue(c.due) ? c.due : ""

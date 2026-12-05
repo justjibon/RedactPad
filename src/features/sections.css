@@ -1,0 +1,11 @@
+/* board titles (sections) */
+.bsecs{display:grid;gap:26px}
+.bsec-head{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding-bottom:8px;border-bottom:2px solid var(--border-strong)}
+.bsec-head h3{margin:0;font-size:18px;font-weight:800;min-width:0;overflow-wrap:anywhere}
+.bsec-loose .bsec-head h3{font-size:15px;color:var(--muted)}
+.bsec-head small{color:var(--muted);font-weight:700}
+.bsec-tools{margin-left:auto;display:flex;align-items:center;gap:1px;flex:none}
+.bsec-btn{width:30px;height:30px;border-radius:8px}
+.bsec-btn .i{width:16px;height:16px}
+.bsec-btn:disabled{opacity:.3;cursor:default}
+.bsec-empty{margin:0;padding:14px 16px;border:1px dashed var(--border-strong);border-radius:12px;color:var(--muted);font-size:14px}

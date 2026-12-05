@@ -446,3 +446,7 @@ button.switch:focus-visible i{outline:2px solid var(--accent);outline-offset:2px
 /* unlock screen */
 .gate-portable:empty{display:none}
 .gate-upgrade{font-size:14px;color:var(--text)}
+
+/* custom card color: a rainbow swatch that opens the system color picker */
+.swatch.custom{position:relative;display:inline-block;cursor:pointer;background:conic-gradient(#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+.swatch.custom input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0}

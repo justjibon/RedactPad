@@ -5,12 +5,29 @@
 
 const fldOpts = { hideMs: 30000 }; // tests may shorten hideMs
 const FLD_MASK = "••••••••";
-const FLD_TYPE_NAMES = { text: "Text", secret: "Secret", password: "Password", url: "Website", email: "Email", date: "Date", month: "Month", number: "Number", totp: "2FA secret" };
+const FLD_TYPE_NAMES = { text: "Text", secret: "Secret", password: "Password", url: "Website", email: "Email", date: "Date", month: "Month", number: "Number", totp: "2FA secret", section: "Section" };
 const FLD_ADD = [["text", "Text", "edit"], ["secret", "Secret — hidden text such as a PIN", "lock"], ["password", "Password — hidden, with generator and password health", "key"],
   ["url", "Website", "globe"], ["email", "Email", "mail"], ["date", "Date", "calendar"], ["number", "Number", "hash"], ["totp", "2FA secret", "clock"]];
 let fldSeq = 0; // unique ids for hint elements
 const fldName = f => String(f.label || "").trim() || FLD_TYPE_NAMES[f.type] || "Field";
 const fldHasValue = f => !!String(f?.value ?? "").trim();
+// Sections: a field of type "section" is a title row; the fields after it (up to the next section) belong to it.
+// fldGroups → [{head: null, items}, {head: sectionField, items}, …] (the first group holds the card's own fields).
+function fldGroups(fields) {
+  const g = [{ head: null, items: [] }];
+  for (const f of Array.isArray(fields) ? fields : []) { if (f.type === "section") g.push({ head: f, items: [] }); else g[g.length - 1].items.push(f); }
+  return g;
+}
+const fldFlat = g => g.flatMap(x => (x.head ? [x.head, ...x.items] : x.items));
+// What view mode, copy and export show: fields with a value, plus the section titles that have at least one such field.
+function fldShown(fields) {
+  const all = Array.isArray(fields) ? fields : [], out = [];
+  all.forEach((f, i) => {
+    if (f.type === "section") { for (let j = i + 1; j < all.length && all[j].type !== "section"; j++) if (fldHasValue(all[j])) { out.push(f); break; } }
+    else if (fldHasValue(f)) out.push(f);
+  });
+  return out;
+}
 const FLD_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 // Display value: dates via fmtDate, months "YYYY-MM" as "MM/YY", everything else as written.
@@ -97,18 +114,18 @@ function wireTemplates(ctx) {
 // Switch the working copy to template t: fields that have values stay, empty ones are swapped for t's fields; suggested color
 // (only while the color is the default or the previous template's suggestion).
 function fldApplyTemplate(ctx, t) {
-  const prev = editing.template || "", keep = editing.fields.filter(fldHasValue), used = new Set();
+  const prev = editing.template || "", gs = fldGroups(editing.fields), keep = gs[0].items.filter(fldHasValue), used = new Set();
+  const sections = gs.slice(1).flatMap(g => [g.head, ...g.items]); // sections below are left as they are
   const fields = templateFields(t, { totp: !!S().totp }).map(nf => {
     const k = nf.key && keep.find(f => f.key === nf.key && !used.has(f)); if (k) { used.add(k); return k; }
     return nf;
   });
   editing.template = t;
-  editing.fields = [...fields, ...keep.filter(f => !used.has(f))];
+  editing.fields = [...fields, ...keep.filter(f => !used.has(f)), ...sections];
   const cur = String(editing.color || "").toUpperCase();
   if (!cur || cur === "#6652B5" || (prev && cur === TEMPLATES[prev].color.toUpperCase())) {
     const c = t ? TEMPLATES[t].color : "#6652b5"; editing.color = c;
-    const dot = ctx.q("#cdot"); if (dot) dot.style.background = c;
-    ctx.wrap.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("selected", x.dataset.color.toUpperCase() === c.toUpperCase()));
+    ctx.wrap.syncColor?.();
   }
   ctx.wrap.fldRedraw?.();
   ctx.changed();
@@ -141,6 +158,12 @@ function fldWireEdit(ctx, el) {
       + `${tool("up", `Move ${name} up`, "up", i === 0 ? "disabled" : "")}${tool("down", `Move ${name} down`, "down", i === n - 1 ? "disabled" : "")}${tool("rm", "Remove " + name, "trash")}</span>`
       + `${hint ? `<div class="fld-hint" id="${hint}"></div>` : ""}</div>`;
   };
+  const secRow = (f, gi, total) => {
+    const tool = (act, label, icon, extra = "") => `<button type="button" class="icon-btn fld-btn" data-act="${act}" aria-label="${esc(label)}" title="${esc(label)}" ${extra}>${ico(icon)}</button>`;
+    return `<div class="fld-row fld-sechead" data-fid="${esc(f.id)}" role="group" aria-label="Section">`
+      + `<input class="fld-label" data-f="label" maxlength="64" placeholder="Section title, e.g. Account 2" aria-label="Section title" autocomplete="off" spellcheck="false">`
+      + `<span class="fld-tools">${tool("up", "Move section up", "up", gi <= 1 ? "disabled" : "")}${tool("down", "Move section down", "down", gi >= total - 1 ? "disabled" : "")}${tool("rm", "Remove section", "trash")}</span></div>`;
+  };
   const rowOf = n => n?.closest?.(".fld-row");
   const fieldOf = r => (r ? editing.fields.find(f => f.id === r.dataset.fid) : null);
   const hintFor = (r, f) => {
@@ -163,10 +186,13 @@ function fldWireEdit(ctx, el) {
   const hideAll = () => el.querySelectorAll(".fld-row").forEach(r => { if (revealed.has(r.dataset.fid)) setReveal(r, false); });
   // focus after a redraw: [field id, selector in its row, fallback selector]
   const draw = focus => {
-    const n = editing.fields.length;
-    el.innerHTML = `${n ? `<div class="fld-edit">${editing.fields.map((f, i) => row(f, i, n)).join("")}</div>` : ""}<button type="button" class="fld-add" aria-haspopup="menu">${ico("plus")} Add field</button>`;
+    const gs = fldGroups(editing.fields), addBtn = gid => `<button type="button" class="fld-add" data-g="${esc(gid)}" aria-haspopup="menu">${ico("plus")} Add field</button>`;
+    el.innerHTML = gs.map((g, gi) => {
+      const n = g.items.length, rows = n ? `<div class="fld-edit">${g.items.map((f, i) => row(f, i, n)).join("")}</div>` : "";
+      return g.head ? `<div class="fld-sec" role="group">${secRow(g.head, gi, gs.length)}${rows}${addBtn(g.head.id)}</div>` : rows + addBtn("");
+    }).join("") + `<button type="button" class="fld-add fld-addsec" aria-haspopup="menu">${ico("plus")} Add section</button>`;
     el.querySelectorAll(".fld-row").forEach(r => {
-      const f = fieldOf(r); r.querySelector(".fld-label").value = f.label; r.querySelector(".fld-input").value = f.value; hintFor(r, f); // values set as properties, never as attributes
+      const f = fieldOf(r); r.querySelector(".fld-label").value = f.label; const vi = r.querySelector(".fld-input"); if (vi) { vi.value = f.value; hintFor(r, f); } // values set as properties, never as attributes
       if (revealed.has(f.id)) setReveal(r, true);
     });
     shown = sig();
@@ -178,7 +204,7 @@ function fldWireEdit(ctx, el) {
   };
   ctx.wrap.fldRedraw = () => draw();
   const relabel = (r, f) => {
-    const name = fldName(f); r.setAttribute("aria-label", name); r.querySelector(".fld-input").setAttribute("aria-label", name);
+    const name = fldName(f); r.setAttribute("aria-label", name); r.querySelector(".fld-input")?.setAttribute("aria-label", name);
     const set = (act, lab) => { const b = r.querySelector(`[data-act="${act}"]`); if (b) { b.setAttribute("aria-label", lab); b.title = lab; } };
     const rb = r.querySelector('[data-act="reveal"]'); if (rb) set("reveal", (rb.getAttribute("aria-pressed") === "true" ? "Hide " : "Show ") + name);
     set("up", `Move ${name} up`); set("down", `Move ${name} down`); set("rm", "Remove " + name);
@@ -203,7 +229,7 @@ function fldWireEdit(ctx, el) {
     if (due) { editing.due = due; ctx.changed(); }
   });
   el.addEventListener("click", async e => {
-    const add = e.target.closest(".fld-add"); if (add) return addMenu(add);
+    const add = e.target.closest(".fld-add"); if (add) return add.classList.contains("fld-addsec") ? addSecMenu(add) : addMenu(add);
     const b = e.target.closest("[data-act]"), r = rowOf(b), f = fieldOf(r); if (!b || !f) return;
     const i = editing.fields.indexOf(f), act = b.dataset.act;
     if (act === "reveal") setReveal(r, b.getAttribute("aria-pressed") !== "true");
@@ -214,9 +240,22 @@ function fldWireEdit(ctx, el) {
       inp.dispatchEvent(new Event("input", { bubbles: true })); inp.dispatchEvent(new Event("change", { bubbles: true }));
       setReveal(r, true); b.focus();
     } else if (act === "up" || act === "down") {
-      const j = act === "up" ? i - 1 : i + 1; if (j < 0 || j >= editing.fields.length) return;
-      [editing.fields[i], editing.fields[j]] = [editing.fields[j], editing.fields[i]];
+      const gs = fldGroups(editing.fields), d = act === "up" ? -1 : 1;
+      if (f.type === "section") { // move the whole section (title + its fields) past its neighbor; the card's own fields stay first
+        const gi = gs.findIndex(g => g.head === f), j = gi + d; if (j < 1 || j >= gs.length) return;
+        [gs[gi], gs[j]] = [gs[j], gs[gi]];
+      } else { // fields move only inside their own section
+        const g = gs.find(x => x.items.includes(f)), k = g.items.indexOf(f), j = k + d; if (j < 0 || j >= g.items.length) return;
+        [g.items[k], g.items[j]] = [g.items[j], g.items[k]];
+      }
+      editing.fields = fldFlat(gs);
       draw([f.id, `[data-act="${act}"]`]); ctx.changed();
+    } else if (act === "rm" && f.type === "section") {
+      const g = fldGroups(editing.fields).find(x => x.head === f), n = g.items.length;
+      if (g.items.some(fldHasValue) && !await askToConfirm({ title: "Remove section?", text: `Remove “${fldName(f)}” and its ${n} field${n === 1 ? "" : "s"}?`, confirmLabel: "Remove" })) return;
+      if (ctx.isClosed() || !el.isConnected) return;
+      const gone = new Set([f, ...g.items]); editing.fields = editing.fields.filter(x => !gone.has(x));
+      draw([null, null, ".fld-addsec"]); ctx.changed();
     } else if (act === "rm") {
       clearTimeout(revealed.get(f.id)); revealed.delete(f.id);
       editing.fields.splice(i, 1);
@@ -225,13 +264,33 @@ function fldWireEdit(ctx, el) {
     }
   });
   const addMenu = btn => {
-    const r = btn.getBoundingClientRect();
-    showMenu(FLD_ADD.filter(([t]) => t !== "totp" || S().totp).map(([type, label, icon]) => ({ label, icon, run: () => {
+    const r = btn.getBoundingClientRect(), gid = btn.dataset.g || "";
+    const dueRow = ctx.wrap.querySelector(".org-duef.hidden"); // the card's due date is off until added here
+    const dueItem = dueRow ? [{ label: "Due date", icon: "calendar", run: () => {
+      if (ctx.isClosed() || !dueRow.isConnected) return;
+      dueRow.classList.remove("hidden"); const d = dueRow.querySelector("input"); d?.focus(); try { d?.showPicker?.(); } catch { /* needs a click in some builds */ }
+    } }] : [];
+    showMenu([...FLD_ADD.filter(([t]) => t !== "totp" || S().totp).map(([type, label, icon]) => ({ label, icon, run: () => {
       if (ctx.isClosed()) return;
       const f = { id: uid(), key: "", label: FLD_TYPE_NAMES[type], value: "", type, changed: 0 };
-      editing.fields.push(f); draw(); ctx.changed();
+      editing.fields.splice(groupEnd(gid), 0, f); draw(); ctx.changed(); // at the end of the section whose button was used
       const inp = el.querySelector(`.fld-row[data-fid="${CSS.escape(f.id)}"] .fld-label`); inp?.focus(); inp?.select();
-    } })), r.left, r.bottom + 6, btn);
+    } })), ...dueItem], r.left, r.bottom + 6, btn);
+  };
+  const groupEnd = gid => { let i = gid ? editing.fields.findIndex(x => x.id === gid) + 1 : 0; while (i < editing.fields.length && editing.fields[i].type !== "section") i++; return i; };
+  // + Add section: a titled group (Account 2, Card 2 …), blank or pre-filled with a template's fields
+  const addSecMenu = btn => {
+    const r = btn.getBoundingClientRect();
+    showMenu([{ head: "ADD A SECTION" }, { label: "Blank section", icon: "plus", run: () => addSection("") },
+      ...Object.entries(TEMPLATES).map(([k, t]) => ({ label: t.label, icon: t.icon, run: () => addSection(k) }))], r.left, r.bottom + 6, btn);
+  };
+  const addSection = tpl => {
+    if (ctx.isClosed()) return;
+    const count = editing.fields.filter(f => f.type === "section").length;
+    const sec = { id: uid(), key: "", label: tpl ? `${TEMPLATES[tpl].label} ${count + (editing.template === tpl ? 2 : 1)}` : `Section ${count + 1}`, value: "", type: "section", changed: 0 };
+    editing.fields.push(sec, ...templateFields(tpl, { totp: !!S().totp }));
+    draw(); ctx.changed();
+    const inp = el.querySelector(`.fld-row[data-fid="${CSS.escape(sec.id)}"] .fld-label`); inp?.focus(); inp?.select();
   };
   // someone else replaced editing.fields (e.g. a draft restore): redraw, but never under the user's fingers
   ctx.onChange(() => { if (sig() !== shown && !el.contains(document.activeElement)) draw(); });
@@ -246,11 +305,12 @@ function fldWireEdit(ctx, el) {
 // openExternal, 2FA codes. {preview: true} (history): masked, no buttons, no live codes. Calling it again on el replaces it.
 function renderFieldsView(el, card, { preview = false } = {}) {
   el._fldStop?.();
-  const list = (Array.isArray(card?.fields) ? card.fields : []).filter(fldHasValue);
+  const list = fldShown(card?.fields);
   if (!list.length) { el.innerHTML = ""; return; }
   const cfgs = list.map(f => (f.type === "totp" && S().totp && !preview ? fldParseTotp(f.value) : null));
   const btn = (act, i, label, icon, extra = "") => `<button type="button" class="icon-btn fld-btn" data-act="${act}" data-i="${i}" aria-label="${esc(label)}" title="${esc(label)}" ${extra}>${ico(icon)}</button>`;
   el.innerHTML = `<dl class="fld-view${preview ? " fld-preview" : ""}">${list.map((f, i) => {
+    if (f.type === "section") return `<div class="fld-vsec"><dt>${esc(fldName(f))}</dt></div>`;
     const name = fldName(f); let val, tools = "", note = "";
     if (cfgs[i]) {
       val = `<span class="fld-code" data-code="${i}">••• •••</span><svg class="fld-ring" data-ring="${i}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle class="fld-ring-fg" cx="10" cy="10" r="8" pathLength="100"/></svg>`;
@@ -319,7 +379,7 @@ function renderFieldsView(el, card, { preview = false } = {}) {
 /* ---------- copy card text ---------- */
 // Title, non-secret fields ("Label: value") and the note with redactions replaced by "[redacted]". Never secret values.
 function cardCopyText(card) {
-  const fields = (Array.isArray(card?.fields) ? card.fields : []).filter(f => fldHasValue(f) && !isSecretField(f)).map(f => `${fldName(f)}: ${fldDisplay(f)}`);
+  const fields = fldShown(card?.fields).filter(f => f.type === "section" || !isSecretField(f)).map(f => (f.type === "section" ? `\n[${fldName(f)}]` : `${fldName(f)}: ${fldDisplay(f)}`));
   return [card?.title || "", fields.join("\n"), stripRedactions(card?.body || "", "[redacted]")].filter(Boolean).join("\n\n");
 }
 

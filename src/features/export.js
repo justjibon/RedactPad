@@ -15,16 +15,15 @@ function expUnwrap(text) {
   return out + text.slice(at);
 }
 const expBody = (text, blackout) => (blackout ? stripRedactions(text || "", "██████") : expUnwrap(text || ""));
-const expFields = card => (card.fields || []).filter(f => String(f.value ?? "").trim());
+const expFields = card => (typeof fldShown === "function" ? fldShown(card.fields) : (card.fields || []).filter(f => String(f.value ?? "").trim()));
 
 // Markdown export (pure): # Title, due line, tags line, fields, note, attachment names.
 function expMarkdown(card, { secrets = false, blackout = true } = {}) {
   const out = ["# " + (String(card.title || "").trim() || "Untitled card")], info = [];
   if (card.due) info.push("Due: " + fmtDate(card.due));
-  if (card.tags?.length) info.push("Tags: " + card.tags.map(t => "#" + t).join(" "));
   if (info.length) out.push("", info.join("  \n"));
   const fields = expFields(card);
-  if (fields.length) out.push("", ...fields.map(f => `- **${f.label || "Field"}:** ${expFieldValue(f, secrets)}`));
+  if (fields.length) out.push("", ...fields.map(f => (f.type === "section" ? `\n### ${f.label || "Section"}` : `- **${f.label || "Field"}:** ${expFieldValue(f, secrets)}`)));
   const body = expBody(card.body, blackout);
   if (body.trim()) out.push("", body);
   if (card.attachments?.length) out.push("", "Attachments: " + card.attachments.map(a => a.name).join(", "));
@@ -55,13 +54,12 @@ footer{margin-top:22pt;padding-top:6pt;border-top:1px solid #e6e7ed;color:#8a8e9
 function expPdfHTML(card, { secrets = false, blackout = true } = {}) {
   const title = String(card.title || "").trim() || "Untitled card", info = [];
   if (card.due) info.push("Due " + fmtDate(card.due));
-  if (card.tags?.length) info.push(card.tags.map(t => "#" + t).join(" "));
   const fields = expFields(card);
   // "Black out" off: the hidden text is printed as plain text, so the renderer gets the note without redaction markers
   const note = card.body?.trim() ? renderNoteHTML(blackout ? card.body : expUnwrap(card.body), { forExport: true, blackout }) : "";
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${expPdfCSS}</style></head><body>
 <h1>${esc(title)}</h1>${info.length ? `<p class="meta">${esc(info.join(" · "))}</p>` : ""}
-${fields.length ? `<table class="fields">${fields.map(f => `<tr><th>${esc(f.label || "Field")}</th><td>${esc(expFieldValue(f, secrets))}</td></tr>`).join("")}</table>` : ""}
+${fields.length ? `<table class="fields">${fields.map(f => (f.type === "section" ? `<tr><th colspan="2" style="padding-top:14pt;color:#1b1d2a;width:auto">${esc(f.label || "Section")}</th></tr>` : `<tr><th>${esc(f.label || "Field")}</th><td>${esc(expFieldValue(f, secrets))}</td></tr>`)).join("")}</table>` : ""}
 ${note ? `<div class="note">${note}</div>` : ""}
 ${card.attachments?.length ? `<p class="atts"><b>Attachments:</b> ${esc(card.attachments.map(a => a.name).join(", "))}</p>` : ""}
 <footer>Exported from RedactPad on ${esc(fmtDate(Date.now()))}</footer>

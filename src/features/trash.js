@@ -244,7 +244,7 @@ async function trashRunRestore(wrap, b, day, e, pw, err) {
     if (missingAtts.size) { const n = missingAtts.size; showBanner("missing", { kind: "warn", dismissible: true, text: `${n} attachment${n === 1 ? " is missing. It should" : "s are missing. They should"} be in the folder “${storeName || "files"}” next to your vault.` }); }
     else hideBanner("missing");
     board(); // boardId stays when that board exists in the backup, else the first board
-    view = keep.type === "tag" || keep.type === "smart" ? keep : { type: "board" };
+    view = keep.type === "smart" ? keep : { type: "board" };
     applySettings(); syncLockOptions();
     renderNav(); renderCards(true);
     if (trashShown()) renderTrashView($("#content"));

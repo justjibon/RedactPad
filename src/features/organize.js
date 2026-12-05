@@ -12,13 +12,11 @@ const ORG_SMART = [
   { id: "due", label: "Due soon", icon: "calendar", sub: "", empty: "" },
   { id: "trash", label: "Trash", icon: "trash", sub: "", empty: "" }];
 const ORG_EMOJI = ["💰", "🏦", "💳", "🔑", "🔒", "🏠", "💼", "✈️", "🎓", "🏥", "🛒", "📁", "⭐", "❤️", "🎮", "📝"];
-let orgTagsOpen = false;   // sidebar TAGS: all tags instead of the 5 most used
 let orgSearchFrom = null;  // {boardId} while a search is showing: the board to go back to when it is cleared
 let orgDragBoard = null;   // id of the board being dragged in the sidebar
 
 const orgN = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const orgSmartMeta = id => ORG_SMART.find(s => s.id === id);
-const orgTagName = tag => allTags().find(x => sameTag(x.tag, tag))?.tag || tag; // most-used spelling
 const orgAnd = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list.at(-1);
 const orgByUpdated = (x, y) => y.c.updated - x.c.updated;
 function orgAnnounce(text) { const el = $("#orgLive"); if (!el) return; el.textContent = ""; setTimeout(() => { el.textContent = text; }, 30); }
@@ -29,7 +27,6 @@ function orgFocusActive() { document.querySelector("#orgScroll .active")?.focus(
 function setView(v) {
   if (!data) return;
   if (v?.type === "smart" && orgSmartMeta(v.id)) view = { type: "smart", id: v.id };
-  else if (v?.type === "tag" && normTag(v.tag)) view = { type: "tag", tag: normTag(v.tag) };
   else { view = { type: "board" }; if (v?.id && data.boards.some(b => b.id === v.id)) boardId = v.id; }
   search = ""; orgSearchFrom = null; const s = $("#search"); if (s) s.value = "";
   renderNav(); renderCards(true);
@@ -44,11 +41,10 @@ function orgSmartCards(id) {
   if (id === "due") return all.filter(x => { const d = dueInfo(x.c.due); return d && (d.overdue || d.soon); }).sort((x, y) => (x.c.due < y.c.due ? -1 : x.c.due > y.c.due ? 1 : orgByUpdated(x, y)));
   return [];
 }
-const orgTagCards = tag => allCards().filter(x => x.c.tags.some(t => sameTag(t, tag))).sort(orgByUpdated);
 // Search: "#ban" words match tags that start with "ban"; the other words match the card's searchable text (never secrets).
 function orgParseQuery(q) {
   const tags = [], rest = [];
-  for (const w of String(q || "").trim().split(/\s+/)) { if (/^#+[^#\s]/.test(w)) tags.push(w.replace(/^#+/, "").toLowerCase()); else if (w) rest.push(w); }
+  for (const w of String(q || "").trim().split(/\s+/)) { if (w) rest.push(w); }
   const raw = rest.join(" ");
   return { tags, raw, text: raw.toLowerCase() };
 }
@@ -59,7 +55,6 @@ function orgSearch(q) {
 function orgCrumb(q) {
   if (q) return `<b>Search</b>`;
   if (view.type === "smart") return `<b>${esc(orgSmartMeta(view.id).label)}</b>`;
-  if (view.type === "tag") return `<b class="pv">#${esc(orgTagName(view.tag))}</b>`;
   const b = board(); return `<b class="pv">${b.emoji ? esc(b.emoji) + " " : ""}${esc(b.name)}</b>`;
 }
 const orgEmpty = (icon, html, extra = "") => `<div class="empty org-empty">${ico(icon, "org-eicon")}<p>${html}</p>${extra}</div>`;
@@ -78,14 +73,8 @@ function orgViewModel(q, b) {
       head: `<div class="head"><div><div class="eyebrow">SMART LIST</div><h1>${esc(m.label)}</h1><p>${esc(sub)}${list.length ? " · " + orgN(list.length, "card") : ""}</p></div></div>`,
       empty: orgEmpty(m.icon, esc(view.id === "due" ? `Nothing due in the next ${days} days.` : m.empty)) };
   }
-  if (view.type === "tag") {
-    const tag = orgTagName(view.tag), list = orgTagCards(view.tag);
-    return { list, hl: "", label: true,
-      head: `<div class="head"><div><div class="eyebrow">TAG</div><h1 class="pv">#${esc(tag)}</h1><p>${list.length ? orgN(list.length, "card") + " from all boards" : "No cards"}</p></div><div class="head-actions"><button class="primary" id="new" title="New card tagged #${esc(tag)} in ${esc(b.name)}">${ico("plus")} New card</button></div></div>`,
-      empty: orgEmpty("hash", `No cards tagged <span class="pv">#${esc(tag)}</span>`, `<button class="secondary" id="orgBack">${ico("left")}<span>Back to <span class="pv">${esc(b.name)}</span></span></button>`) };
-  }
   return { list: visibleCards(b).map(c => ({ c, b })), hl: "", label: false,
-    head: `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1 class="pv">${b.emoji ? `<span class="org-hemoji">${esc(b.emoji)}</span>` : ""}${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="primary" id="new">${ico("plus")} New card</button></div></div>`,
+    head: `<div class="head"><div><div class="eyebrow">YOUR BOARD</div><h1 class="pv">${b.emoji ? `<span class="org-hemoji">${esc(b.emoji)}</span>` : ""}${esc(b.name)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}</div><div class="head-actions">${b.cards.length > 1 ? `<select class="select" id="sort" aria-label="Sort cards"><option value="manual">Manual order</option><option value="recent">Recently edited</option><option value="oldest">Oldest edited</option><option value="az">A → Z</option></select>` : ""}<button class="secondary" id="addsec" title="Add a title to group cards, e.g. Facebook or Instagram">${ico("plus")} Add title</button><button class="primary" id="new">${ico("plus")} New card</button></div></div>`,
     empty: `<div class="empty"><img src="../assets/redactpad-icon.png" alt=""><h2>This board is ready for your notes</h2><p>Create a card to save details, files, and links.</p><button class="primary" id="emptynew">${ico("plus")} Create a card</button></div>` };
 }
 
@@ -101,12 +90,12 @@ function orgDueBadge(due) {
 }
 function orgTileHTML({ c, b }, i, { q = "", label = false, manual = false, animate = true } = {}) {
   const tpl = Object.hasOwn(TEMPLATES, c.template || "") ? TEMPLATES[c.template] : null, due = orgDueBadge(c.due), n = c.attachments.length;
-  const chips = c.tags.slice(0, 2).map(t => `<span class="chip sm pv">#${esc(t)}</span>`).join("") + (c.tags.length > 2 ? `<span class="chip sm">+${c.tags.length - 2}</span>` : "");
+  const chips = ""; // tags are no longer shown
   const aria = [c.title || "Untitled card", c.pinned && "pinned", tpl?.label, due.aria, n && orgN(n, "attachment"),
-    c.tags.length && (c.tags.length === 1 ? "tag " : "tags ") + orgAnd(c.tags), label && "in " + b.name].filter(Boolean).join(", ");
+    label && "in " + b.name].filter(Boolean).join(", ");
   return `<button class="card org-tile ${c.pinned ? "pinned" : ""}" draggable="${manual}" data-card="${esc(c.id)}" data-board="${esc(b.id)}" style="background:${esc(c.color)};color:${textOn(c.color)};--i:${animate ? Math.min(i, 24) : 0}" title="Edited ${esc(ago(c.updated))}" aria-label="${esc(aria)}">`
     + `<span class="card-badges" aria-hidden="true"><span class="org-bl"><span class="pinmark org-ic">${c.pinned ? ico("pin") : ""}</span>${tpl ? `<span class="org-ic">${ico(tpl.icon)}</span>` : ""}</span><span class="org-br">${n ? `<span class="org-ic">${ico("clip")}${n}</span>` : ""}${due.html}</span></span>`
-    + `<h2 class="pv">${highlight(c.title || "Untitled card", q)}</h2>${label ? `<small class="boardtag pv">${b.emoji ? esc(b.emoji) + " " : ""}${esc(b.name)}</small>` : ""}${chips ? `<span class="org-tchips" aria-hidden="true">${chips}</span>` : ""}</button>`;
+    + `<h2 class="pv">${highlight(c.title || "Untitled card", q)}</h2>${label || chips ? `<span class="org-foot">` : ""}${label ? `<small class="boardtag pv">${b.emoji ? esc(b.emoji) + " " : ""}${esc(b.name)}</small>` : ""}${chips ? `<span class="org-tchips" aria-hidden="true">${chips}</span>` : ""}${label || chips ? "</span>" : ""}</button>`;
 }
 // Duplicate: a new card with fresh ids that starts with an empty history.
 function orgDuplicate(c) {
@@ -120,18 +109,6 @@ function orgSmartNavHTML() {
   const overdue = allCards().some(x => dueInfo(x.c.due)?.overdue);
   return ORG_SMART.map(s => { const on = view.type === "smart" && view.id === s.id, n = count(s.id);
     return `<button class="org-item ${on ? "active" : ""}" data-smart="${s.id}" ${on ? `aria-current="page"` : ""}>${ico(s.icon)}<span class="org-name">${esc(s.label)}</span><small class="${s.id === "due" && overdue ? "org-over" : ""}">${n || ""}</small></button>`; }).join("");
-}
-function orgTagNavHTML() {
-  const tags = allTags(), active = view.type === "tag" ? view.tag : null;
-  if (!tags.length) return `<p class="org-none">Tags you add to cards show up here.</p>`;
-  let shown = tags;
-  if (!orgTagsOpen && tags.length > 5) {
-    const top = new Set([...tags].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, undefined, { sensitivity: "base" })).slice(0, 5));
-    shown = tags.filter(t => top.has(t) || (active && sameTag(t.tag, active)));
-  }
-  return shown.map(t => { const on = !!active && sameTag(t.tag, active);
-    return `<button class="org-item ${on ? "active" : ""}" data-tag="${esc(t.tag)}" ${on ? `aria-current="page"` : ""}>${ico("hash")}<span class="org-name pv">${esc(t.tag)}</span><small>${t.count}</small></button>`; }).join("")
-    + (tags.length > 5 ? `<button class="org-more" id="orgTagMore" aria-expanded="${orgTagsOpen}">${orgTagsOpen ? "Show fewer" : `Show all (${tags.length})`}</button>` : "");
 }
 function orgBoardMenu(bd) {
   const i = data.boards.indexOf(bd), last = data.boards.length - 1;
@@ -273,15 +250,13 @@ function orgCreatedToast(ctx) {
 function orgInfoView(ctx, el) {
   const due = orgDueText(editing);
   el.innerHTML = (due ? `<span class="badge org-pill ${due.cls}" title="Due date: ${esc(fmtDate(editing.due))}">${ico("calendar")}${esc(due.text)}</span>` : "")
-    + editing.tags.map(t => `<button type="button" class="chip sm org-tagchip" data-tag="${esc(t)}" title="Show all cards tagged #${esc(t)}"><span class="pv">#${esc(t)}</span></button>`).join("");
-  el.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { const tag = b.dataset.tag; ctx.close(); setView({ type: "tag", tag }); orgFocusActive(); });
+    ;
 }
 function orgInfoEdit(ctx, el) {
   el.innerHTML = `<div class="org-info">
-    <div class="org-f org-duef"><label for="orgDue">Due date</label><div class="org-row"><input type="date" id="orgDue" class="org-date" value="${esc(editing.due)}" max="9999-12-31" aria-describedby="orgDueHelp orgDueHint"><button type="button" class="icon-btn org-clear" id="orgDueClear" aria-label="Clear due date" title="Clear due date">${ico("x")}</button></div><small class="org-help"><span id="orgDueHelp">For reminders and expiry dates</span><span class="org-duehint" id="orgDueHint"></span></small></div>
-    <div class="org-f org-tagf"><label for="orgTagIn">Tags</label><div class="org-tagbox" id="orgTagBox"><span class="org-chips" id="orgChips"></span><input id="orgTagIn" class="org-tagin" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="orgSug" aria-describedby="orgTagHelp" autocomplete="off" spellcheck="false" maxlength="40" placeholder="Add a tag…"></div><small class="org-help" id="orgTagHelp">Press Enter or comma to add a tag.</small></div>
+    <div class="org-f org-duef${editing.due ? "" : " hidden"}"><label for="orgDue">Due date</label><div class="org-row"><input type="date" id="orgDue" class="org-date" value="${esc(editing.due)}" max="9999-12-31" aria-describedby="orgDueHelp orgDueHint"><button type="button" class="icon-btn org-clear" id="orgDueClear" aria-label="Clear due date" title="Clear due date">${ico("x")}</button></div><small class="org-help"><span id="orgDueHelp">For reminders and expiry dates</span><span class="org-duehint" id="orgDueHint"></span></small></div>
   </div>`;
-  const q = s => el.querySelector(s), due = q("#orgDue"), clearBtn = q("#orgDueClear"), hint = q("#orgDueHint"), input = q("#orgTagIn"), chipsEl = q("#orgChips");
+  const q = s => el.querySelector(s), due = q("#orgDue"), clearBtn = q("#orgDueClear"), hint = q("#orgDueHint");
   // due date
   const drawDue = () => {
     const d = dueInfo(editing.due), t = !d ? null : d.overdue ? { cls: "overdue", text: `Overdue by ${orgN(-d.days, "day")}` } : !d.days ? { cls: "soon", text: "Due today" } : { cls: d.soon ? "soon" : "", text: `in ${orgN(d.days, "day")}` };
@@ -290,90 +265,15 @@ function orgInfoEdit(ctx, el) {
   };
   const setDue = () => { const v = validDue(due.value) ? due.value : ""; if (v === editing.due) return drawDue(); editing.due = v; drawDue(); ctx.changed(); };
   due.addEventListener("input", setDue); due.addEventListener("change", setDue);
-  clearBtn.onclick = () => { due.value = ""; setDue(); due.focus(); };
-  // tags
-  let shown = "";
-  const drawChips = () => {
-    shown = JSON.stringify(editing.tags);
-    chipsEl.innerHTML = editing.tags.map((t, i) => `<span class="chip sm org-tchip" data-i="${i}"><span class="pv">#${esc(t)}</span><button type="button" class="org-tx" data-rm="${i}" aria-label="Remove tag ${esc(t)}" title="Remove">${ico("x")}</button></span>`).join("");
-    chipsEl.querySelectorAll("[data-rm]").forEach(b => b.onclick = e => { e.stopPropagation(); editing.tags.splice(+b.dataset.rm, 1); drawChips(); ctx.changed(); input.focus(); });
-  };
-  const add = raw => {
-    let t = normTag(raw); if (!t) return false;
-    const known = allTags().find(x => sameTag(x.tag, t)); if (known) t = known.tag; // the spelling already used in the vault
-    const dup = editing.tags.findIndex(x => sameTag(x, t));
-    if (dup >= 0) { const c = chipsEl.querySelector(`[data-i="${dup}"]`); c?.classList.remove("org-flash"); void c?.offsetWidth; c?.classList.add("org-flash"); return false; }
-    if (editing.tags.length >= 20) { toast("A card can have up to 20 tags.", "error"); return false; }
-    editing.tags = [...editing.tags, t]; drawChips(); ctx.changed(); return true;
-  };
-  const sug = orgSuggest(ctx, input, t => { add(t); input.value = ""; sug.close(); input.focus(); });
-  const commit = () => { if (input.value.trim()) add(input.value); input.value = ""; sug.close(); };
-  input.addEventListener("keydown", e => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { commit(); return; } // the core shortcut then saves the card
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sug.move(e.key === "ArrowDown" ? 1 : -1); }
-    else if (e.key === "Enter") { e.preventDefault(); if (!sug.pick()) commit(); }
-    else if (e.key === ",") { e.preventDefault(); commit(); }
-    else if (e.key === "Escape") { if (sug.isOpen() || input.value) { e.preventDefault(); e.stopPropagation(); if (sug.isOpen()) sug.close(); else input.value = ""; } }
-    else if (e.key === "Backspace" && !input.value && editing.tags.length) { e.preventDefault(); editing.tags.pop(); drawChips(); ctx.changed(); }
-  });
-  input.addEventListener("input", () => {
-    let v = input.value;
-    if (v.includes(",")) { const parts = v.split(","); parts.slice(0, -1).forEach(add); v = parts.at(-1); input.value = v; }
-    if (/\s/.test(v)) { const at = input.selectionStart; input.value = v.replace(/\s/g, "-"); try { input.setSelectionRange(at, at); } catch { /* ignore */ } }
-    sug.update();
-  });
-  input.addEventListener("paste", e => { // a pasted list becomes several tags (spaces inside a tag become hyphens)
-    const text = e.clipboardData?.getData("text") || ""; if (!/[,\n;]/.test(text)) return;
-    e.preventDefault(); text.split(/[,\n;]+/).forEach(add); input.value = ""; sug.update();
-  });
-  input.addEventListener("blur", e => { if (!sug.contains(e.relatedTarget)) commit(); });
-  q("#orgTagBox").addEventListener("mousedown", e => { if (e.target === e.currentTarget || e.target === chipsEl) { e.preventDefault(); input.focus(); } });
-  drawDue(); drawChips();
+  clearBtn.onclick = () => { due.value = ""; setDue(); q(".org-duef").classList.add("hidden"); ctx.wrap.querySelector(".fld-add")?.focus(); }; // clearing it puts it back under Add field
+  drawDue();
   // patch only our slot, only when the shown value differs, never the focused element (C1's due auto-fill lands here)
   ctx.onChange(() => {
     if (editing.due !== due.value && document.activeElement !== due) due.value = editing.due;
+    if (editing.due) q(".org-duef").classList.remove("hidden"); // e.g. filled in from a card's Expiry
     drawDue();
-    if (JSON.stringify(editing.tags) !== shown) drawChips();
   });
 }
-// Tag suggestions from allTags(): a fixed-position listbox (z 10000) inside the panel's layer, never inside the scrolling .panelbody.
-function orgSuggest(ctx, input, onPick) {
-  const list = document.createElement("ul"); list.className = "org-sug hidden"; list.id = "orgSug"; list.setAttribute("role", "listbox"); list.setAttribute("aria-label", "Tag suggestions");
-  ctx.wrap.appendChild(list);
-  let items = [], cur = -1;
-  const place = () => { const r = input.getBoundingClientRect(); list.style.left = Math.max(8, Math.min(r.left - 6, innerWidth - 268)) + "px"; list.style.top = (r.bottom + 6) + "px"; };
-  const draw = () => {
-    list.innerHTML = items.map((t, i) => `<li role="option" id="orgSug-${i}" class="${i === cur ? "cur" : ""}" aria-selected="${i === cur}" data-i="${i}"><span class="pv">#${esc(t.tag)}</span><small>${orgN(t.count, "card")}</small></li>`).join("");
-    if (cur >= 0) input.setAttribute("aria-activedescendant", "orgSug-" + cur); else input.removeAttribute("aria-activedescendant");
-    list.querySelector(".cur")?.scrollIntoView({ block: "nearest" });
-  };
-  const api = {
-    isOpen: () => !list.classList.contains("hidden"),
-    contains: n => !!n && list.contains(n),
-    close() { list.classList.add("hidden"); input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); cur = -1; },
-    update(force = false) {
-      const v = normTag(input.value).toLowerCase();
-      if (!v && !force) return api.close();
-      const have = new Set(editing.tags.map(t => t.toLowerCase())), all = allTags().filter(t => !have.has(t.tag.toLowerCase()));
-      items = [...all.filter(t => t.tag.toLowerCase().startsWith(v)), ...all.filter(t => v && !t.tag.toLowerCase().startsWith(v) && t.tag.toLowerCase().includes(v))].slice(0, 8);
-      if (!items.length) return api.close();
-      cur = -1; draw(); place(); list.classList.remove("hidden"); input.setAttribute("aria-expanded", "true");
-    },
-    move(d) {
-      if (!api.isOpen()) { api.update(true); if (!api.isOpen()) return; }
-      cur = cur < 0 ? (d > 0 ? 0 : items.length - 1) : (cur + d + items.length) % items.length; draw();
-    },
-    pick() { if (!api.isOpen() || cur < 0) return false; onPick(items[cur].tag); return true; }
-  };
-  list.addEventListener("mousedown", e => e.preventDefault()); // keep focus in the input
-  list.addEventListener("click", e => { const li = e.target.closest("[data-i]"); if (li) onPick(items[+li.dataset.i].tag); });
-  const pb = ctx.q("#pbody"), reposition = () => { if (api.isOpen()) place(); };
-  pb?.addEventListener("scroll", reposition, { passive: true }); addEventListener("resize", reposition);
-  ctx.onClose(() => { list.remove(); pb?.removeEventListener("scroll", reposition); removeEventListener("resize", reposition); });
-  return api;
-}
-
 /* ---------- Ctrl+K quick switcher ---------- */
 // Rank a name against a lowercase query: 4 exact, 3 prefix, 2 word start, 1 substring, 0 subsequence, -1 no match.
 function orgRank(name, q) {
@@ -388,7 +288,7 @@ function orgRank(name, q) {
 }
 // Results: [{kind, label, sub, icon, pv, run}] — cards (titles only, never field values), boards, tags, smart lists; max 50.
 function orgSwitchResults(query) {
-  const raw = query.trim().toLowerCase(), tagOnly = raw.startsWith("#"), q = raw.replace(/^#+/, "");
+  const raw = query.trim().toLowerCase(), tagOnly = false, q = raw;
   const cards = allCards();
   if (!raw) return cards.sort(orgByUpdated).slice(0, 8).map(orgCardResult); // empty query: 8 recent cards
   const out = [], push = (it, name, updated) => { const r = q ? orgRank(name, q) : 0; if (r >= 0) out.push({ ...it, r, updated }); };
@@ -398,7 +298,6 @@ function orgSwitchResults(query) {
     for (const b of data.boards) push({ kind: "Board", label: (b.emoji ? b.emoji + " " : "") + b.name, sub: orgN(b.cards.length, "card"), icon: "folder", pv: true, run: () => { setView({ type: "board", id: b.id }); orgFocusActive(); } }, b.name, latest(b.cards.map(c => ({ c }))));
     for (const s of ORG_SMART) push({ kind: "Smart list", label: s.label, sub: s.id === "trash" ? "Deleted cards and boards" : "From all boards", icon: s.icon, pv: false, run: () => { setView({ type: "smart", id: s.id }); orgFocusActive(); } }, s.label, Number.MAX_SAFE_INTEGER);
   }
-  for (const t of allTags()) push({ kind: "Tag", label: "#" + t.tag, sub: orgN(t.count, "card"), icon: "hash", pv: true, run: () => { setView({ type: "tag", tag: t.tag }); orgFocusActive(); } }, t.tag, latest(orgTagCards(t.tag)));
   return out.sort((a, b) => b.r - a.r || b.updated - a.updated).slice(0, 50);
 }
 function orgCardResult({ c, b }) {

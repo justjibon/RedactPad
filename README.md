@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="#download">Download</a> ·
   <a href="#features">Features</a> ·
   <a href="#quick-tour">Quick tour</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
@@ -34,6 +35,22 @@
 </p>
 
 ---
+
+## Download
+
+No terminal and no installer. RedactPad is a single portable app for **Windows**.
+
+<p align="center">
+  <a href="https://github.com/justjibon/RedactPad/releases/latest/download/RedactPad-Portable-2.1.0.exe"><img src="https://img.shields.io/badge/Download-RedactPad%202.1.0%20for%20Windows-6657dc?style=for-the-badge&logo=windows&logoColor=white" alt="Download RedactPad 2.1.0 for Windows"></a>
+</p>
+
+Click the button, then double-click the file you downloaded. That's it. (Older versions and release notes are on the [Releases page](https://github.com/justjibon/RedactPad/releases).)
+
+**If Windows says "Windows protected your PC":** the app isn't code-signed yet, so SmartScreen warns about any new unsigned program. Click **More info**, then **Run anyway**. The source code is in this repository, so you can read it or build it yourself.
+
+**Your vault:** the first time you open the app, choose **Create a new vault** and pick a folder. Keep the `.enc` file and its `files` folder together, and copy both when you back up. If you forget the password, it can't be recovered.
+
+Developers who want to run or build from source: see [Build from source](#build-from-source).
 
 ## Features
 
@@ -289,6 +306,8 @@ Right-click a card (or press the menu key) for more actions. <kbd>Ctrl</kbd> <kb
 ---
 
 ## Build from source
+
+*For developers only. Everyone else can just [download the exe](#download).*
 
 You need Windows and [Node.js](https://nodejs.org/) LTS.
 
